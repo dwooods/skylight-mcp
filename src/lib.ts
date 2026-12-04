@@ -301,7 +301,7 @@ export interface Skylight {
     /**
      * Check a subscribed calendar address (a school, team or holiday calendar link) and the people it is for.
      * Reads only: the address is sent nowhere. Refused with `invalid_feed_address` (the message says why, and
-     * never repeats the address) or `unknown_profile`. Returns the address's scheme and host only.
+     * never repeats the address) or `unknown_profile`. Returns the address's scheme and host only, and the feed already synced (`existing`) when there is one.
      */
     previewAddFeed(address: string, options?: AddFeedOptions): Promise<AddFeedPreview>;
     /**
@@ -613,7 +613,7 @@ export function createSkylight(options: CreateSkylightOptions): Skylight {
           return { action: "delete" as const, event: toEvent(plan.found.event, byId), scope: plan.scope, effect: plan.effect, google: plan.found.google };
         }),
       delete: (input) => runCommit(() => commitDelete(input, config.timezone, categoryIds)),
-      previewAddFeed: (address, options) => runRead(async () => (await planAddFeed(address, options)).preview),
+      previewAddFeed: (address, options) => runRead(async () => (await planAddFeed(address, options, labelsAsIs)).preview),
       addFeed: (address, options) => runCommit(() => commitAddFeed(address, options, labelsAsIs)),
       previewRemoveFeed: (id) => runRead(async () => (await planRemoveFeed(id, labelsAsIs)).preview),
       removeFeed: (id) => runCommit(() => commitRemoveFeed(id, labelsAsIs)),

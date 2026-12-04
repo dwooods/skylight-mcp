@@ -1672,7 +1672,7 @@ describe("library calendar feeds (2026-12-04)", { timeout: 30_000 }, () => {
   const echo = { data: { id: "77", type: "webcal_account", attributes: { sync_url: ADDR, name: "League" } } };
   const fx = (sources: unknown, extra: Record<string, unknown> = {}) =>
     fixtures({ "/categories": { data: cats }, "/source_calendars": sources, "POST /webcal_accounts": echo, "PUT /source_calendar_categorizations": { data: feed(["95", "11"]) }, "DELETE /source_calendars/3": { success: true }, ...extra });
-  const tryCall = (expr: string) => `try { return { ok: true, value: await ${expr} }; } catch (e) { return { ok: false, name: e.name, code: e.code, status: e.status, eventId: e.eventId, message: String(e.message), keys: Object.keys(e) }; }`;
+  const tryCall = (expr: string) => `try { return { ok: true, value: await ${expr} }; } catch (e) { return { ok: false, name: e.name, code: e.code, status: e.status, eventId: e.eventId, feedId: e.feedId, message: String(e.message), keys: Object.keys(e) }; }`;
   const writes = (calls: Call[]) => calls.filter((c) => c.method && c.method !== "GET");
   /** The secret is nowhere the importer can see: return value, thrown error, stderr, stdout. */
   const noSecret = (r: { out: unknown; stderr: string }) => {
@@ -1694,7 +1694,7 @@ describe("library calendar feeds (2026-12-04)", { timeout: 30_000 }, () => {
 
   it("F1. previewAddFeed reads only and returns host and people; nothing is sent to the add call", () => {
     const r = runImporter(`${make}\n${tryCall(`sky.calendar.previewAddFeed(${JSON.stringify(ADDR)}, { people: ["alex"] })`)}`, fx(list(gmail, other)));
-    expect(r.out).toEqual({ ok: true, value: { action: "addFeed", host: "https://feeds.example.com", people: ["Alex"], alreadySynced: false } });
+    expect(r.out).toEqual({ ok: true, value: { action: "addFeed", host: "https://feeds.example.com", people: ["Alex"], alreadySynced: false, existing: null } });
     expect(writes(r.calls)).toEqual([]);
     noSecret(r);
     onlyToAddCall(r.calls, 0);
@@ -1724,7 +1724,14 @@ describe("library calendar feeds (2026-12-04)", { timeout: 30_000 }, () => {
       const a = await sky.calendar.addFeed(${JSON.stringify(asWebcal)}, { people: ["Sam"] });
       return { p, a };`, fx(list(gmail, feed(["95", "11"]))));
     expect(synced.out).toEqual({
-      p: { action: "addFeed", host: "webcal://feeds.example.com", people: ["Sam"], alreadySynced: true },
+      // The preview names the calendar it already is, before any commit (Mantel, 2026-12-04).
+      p: {
+        action: "addFeed",
+        host: "webcal://feeds.example.com",
+        people: ["Sam"],
+        alreadySynced: true,
+        existing: { id: "3", name: "League", host: "https://feeds.example.com", people: ["Alex"] },
+      },
       a: { status: "already_synced", id: "3", name: "League", host: "https://feeds.example.com", people: ["Alex"] },
     });
     expect(writes(synced.calls)).toEqual([]);
@@ -1783,9 +1790,12 @@ describe("library calendar feeds (2026-12-04)", { timeout: 30_000 }, () => {
   it("F6. an add that never shows is not_confirmed; a link that does not stick is not_confirmed with the feed id", () => {
     const never = runImporter(`${make}\n${tryCall(`sky.calendar.addFeed(${JSON.stringify(ADDR)})`)}`, fx(list(gmail)));
     expect(never.out).toMatchObject({ ok: false, code: "not_confirmed" });
+    // No feed was seen, so there is no id to offer: not even an undefined-valued key.
+    expect((never.out as { keys: string[] }).keys).not.toContain("feedId");
     noSecret(never);
     const unlinked = runImporter(`${make}\n${tryCall(`sky.calendar.addFeed(${JSON.stringify(ADDR)}, { people: ["Alex"] })`)}`, fx({ __sequence: [list(gmail), list(gmail, feed(["95"]))] }));
-    expect(unlinked.out).toMatchObject({ ok: false, code: "not_confirmed", eventId: "3" });
+    // The feed exists: Mantel offers setFeedPeople with feedId, not another add. eventId stays for older importers.
+    expect(unlinked.out).toMatchObject({ ok: false, code: "not_confirmed", feedId: "3", eventId: "3" });
     noSecret(unlinked);
   });
 
@@ -1805,7 +1815,7 @@ describe("library calendar feeds (2026-12-04)", { timeout: 30_000 }, () => {
     expect(done.out).toEqual({ ok: true, value: { removed: true, id: "3" } });
     expect(writes(done.calls).map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual(["DELETE /api/frames/123/source_calendars/3"]);
     const stuck = runImporter(`${make}\n${tryCall(`sky.calendar.removeFeed("3")`)}`, fx(list(gmail, feed(["95"]))));
-    expect(stuck.out).toMatchObject({ ok: false, code: "not_confirmed", eventId: "3" });
+    expect(stuck.out).toMatchObject({ ok: false, code: "not_confirmed", eventId: "3", feedId: "3" });
     noSecret(stuck);
   });
 
@@ -1830,7 +1840,7 @@ describe("library calendar feeds (2026-12-04)", { timeout: 30_000 }, () => {
       }
     }
     const ignored = runImporter(`${make}\n${tryCall(`sky.calendar.setFeedPeople("3", ["Sam"])`)}`, fx(list(feed(["95", "11"]))));
-    expect(ignored.out).toMatchObject({ ok: false, code: "not_confirmed", eventId: "3" });
+    expect(ignored.out).toMatchObject({ ok: false, code: "not_confirmed", eventId: "3", feedId: "3" });
   });
 
   it("F9. sources() names the people linked to a feed (label left out) and none for an account calendar, with no address", () => {

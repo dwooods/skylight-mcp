@@ -57,6 +57,11 @@ export interface SkylightWriteError extends Error {
   status?: number;
   /** The id Skylight gave the record (event, meal or synced calendar), for `not_confirmed` only. */
   eventId?: string;
+  /**
+   * From the feed writes only (`addFeed`, `removeFeed`, `setFeedPeople`): the synced calendar's id, the same
+   * value as `eventId`. On an add whose people did not link, the feed exists: offer `setFeedPeople`, not another add.
+   */
+  feedId?: string;
   /** The ids that were not accepted, for `unknown_profile`, `unknown_label` and `label_not_assignable`. */
   ids?: string[];
 }
