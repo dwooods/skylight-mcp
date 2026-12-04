@@ -11,5 +11,7 @@ export default defineConfig({
   },
   test: {
     setupFiles: ["tests/setup.ts"],
+    // Builds dist/ once before the workers start (two suites read it; building in each raced, see the file).
+    globalSetup: ["tests/global-build.ts"],
   },
 });

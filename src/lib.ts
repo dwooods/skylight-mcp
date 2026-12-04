@@ -9,12 +9,15 @@
  *   unknown option is refused, not ignored.
  * - Returned objects are plain JSON-safe DTOs. They never carry emails, event uids,
  *   calendar or account ids, or a subscription feed address.
- * - No function takes a URL or a feed address (so the feed-address helper is not exported either).
+ * - Exactly two functions take an address: `calendar.previewAddFeed` and `calendar.addFeed` (a subscribed
+ *   calendar feed, David's exception of 2026-12-04). The address goes only into Skylight's add call on the
+ *   pinned host; it is never returned, logged or echoed in an error. No other function takes a URL.
  * - Importing this module starts nothing and reads nothing from process.argv.
  *
  * Reads, plus calendar event writes (experimental): create, update and delete, each as a preview
- * and a commit with identical arguments that share one check (src/lib-writes.ts). Other writes,
- * messages, source-calendar management and login are deliberately not exported.
+ * and a commit with identical arguments that share one check (src/lib-writes.ts); meals likewise
+ * (src/lib-meal-writes.ts); and subscribed feeds: add, remove, set whose they are (src/lib-feeds.ts).
+ * Other writes, messages, account-calendar management and login are deliberately not exported.
  *
  * Honest limit: an importer holds a live bearer token and can do whatever the token
  * allows. These guards stop accidents and token leakage, not a malicious importer.
@@ -70,7 +73,23 @@ import {
   type UpdateEventInput,
   type UpdatePreview,
 } from "./lib-writes.js";
+import {
+  commitAddFeed,
+  commitRemoveFeed,
+  commitSetFeedPeople,
+  linkedPeople,
+  planAddFeed,
+  planRemoveFeed,
+  planSetFeedPeople,
+  type AddFeedOptions,
+  type AddFeedPreview,
+  type AddFeedResult,
+  type FeedDto,
+  type RemoveFeedPreview,
+  type SetFeedPeoplePreview,
+} from "./lib-feeds.js";
 
+export type { AddFeedOptions, AddFeedPreview, AddFeedResult, FeedDto, RemoveFeedPreview, SetFeedPeoplePreview } from "./lib-feeds.js";
 export type {
   CreateEventInput,
   CreatePreview,
@@ -168,6 +187,11 @@ export interface SourceDto {
    * `writable`: check both before offering it.
    */
   skylightDefault: boolean;
+  /**
+   * Names of the profiles a subscribed feed is linked to, as `profiles.list()` labels them (its own label is
+   * not included). Always empty for an account calendar: only feed links are read.
+   */
+  people: string[];
 }
 
 export interface ProfileDto {
@@ -274,6 +298,28 @@ export interface Skylight {
     previewDelete(input: DeleteEventInput): Promise<DeletePreview<EventDto>>;
     /** Re-run the same check (including the version), delete, read back until it is gone. */
     delete(input: DeleteEventInput): Promise<{ deleted: true; id: string; scope: "one" | "future" | "all" | null }>;
+    /**
+     * Check a subscribed calendar address (a school, team or holiday calendar link) and the people it is for.
+     * Reads only: the address is sent nowhere. Refused with `invalid_feed_address` (the message says why, and
+     * never repeats the address) or `unknown_profile`. Returns the address's scheme and host only.
+     */
+    previewAddFeed(address: string, options?: AddFeedOptions): Promise<AddFeedPreview>;
+    /**
+     * Re-run the same check, add the feed (Skylight fetches it and names it), link the people while keeping
+     * the label Skylight made for it, and read back. The address is never returned, logged or put in an error.
+     * `feed_rejected`: Skylight could not read it as a calendar, nothing added. A link already synced, in any of
+     * its scheme forms (the library treats the calendar-app, https and http forms of one link as one feed;
+     * Skylight alone would add a second calendar), resolves `already_synced` and changes nothing.
+     */
+    addFeed(address: string, options?: AddFeedOptions): Promise<AddFeedResult>;
+    /** Show which feed would stop syncing. Feeds only: an account calendar is `not_a_feed`. Changes nothing. */
+    previewRemoveFeed(id: string): Promise<RemoveFeedPreview>;
+    /** Re-run the same check, stop syncing the feed (its events leave the calendar), read back until it is gone. */
+    removeFeed(id: string): Promise<{ removed: true; id: string }>;
+    /** Show the people a feed would be linked to. `people` is never empty; the feed's own label is kept. Changes nothing. */
+    previewSetFeedPeople(id: string, people: string[]): Promise<SetFeedPeoplePreview>;
+    /** Re-run the same check, replace the feed's people (label kept), read back. Resolves with the feed as stored; no change writes nothing. */
+    setFeedPeople(id: string, people: string[]): Promise<FeedDto>;
   };
   profiles: { list(): Promise<ProfileDto[]> };
   /** Every label (category not linked to a profile), in Skylight's order, including labels no event uses. */
@@ -462,7 +508,7 @@ function toEvent(event: CalendarEventResource, categories: Map<string, CategoryR
   };
 }
 
-function toSource(cal: SourceCalendarResource, labels: Map<string, string>): SourceDto {
+function toSource(cal: SourceCalendarResource, labels: Map<string, string>, categories: CategoryResource[]): SourceDto {
   const a = cal.attributes;
   const kind = a.kind === "gmail" ? "google" : a.kind === "webcal" ? "feed" : "other";
   const label = labels.get(String(cal.id)) ?? "Calendar";
@@ -477,6 +523,7 @@ function toSource(cal: SourceCalendarResource, labels: Map<string, string>): Sou
     host: hostMatch ? hostMatch[1]! : null,
     writable: sourceWritable(cal),
     skylightDefault: sourceIsDefault(cal),
+    people: kind === "feed" ? linkedPeople(cal, categories) : [],
   };
 }
 
@@ -538,9 +585,9 @@ export function createSkylight(options: CreateSkylightOptions): Skylight {
         }),
       sources: () =>
         run(async () => {
-          const cals = await getSourceCalendars();
+          const [cals, categories] = await Promise.all([getSourceCalendars(), getCategories()]);
           const labels = sourceLabels(cals, labelsAsIs);
-          return cals.map((c) => toSource(c, labels));
+          return cals.map((c) => toSource(c, labels, categories));
         }),
       previewCreate: (input) => runRead(async () => (await planCreate(input, config.timezone, labelsAsIs)).preview),
       create: (input) => runCommit(async () => eventResult(await commitCreate(input, config.timezone, categoryIds, labelsAsIs))),
@@ -566,6 +613,12 @@ export function createSkylight(options: CreateSkylightOptions): Skylight {
           return { action: "delete" as const, event: toEvent(plan.found.event, byId), scope: plan.scope, effect: plan.effect, google: plan.found.google };
         }),
       delete: (input) => runCommit(() => commitDelete(input, config.timezone, categoryIds)),
+      previewAddFeed: (address, options) => runRead(async () => (await planAddFeed(address, options)).preview),
+      addFeed: (address, options) => runCommit(() => commitAddFeed(address, options, labelsAsIs)),
+      previewRemoveFeed: (id) => runRead(async () => (await planRemoveFeed(id, labelsAsIs)).preview),
+      removeFeed: (id) => runCommit(() => commitRemoveFeed(id, labelsAsIs)),
+      previewSetFeedPeople: (id, people) => runRead(async () => (await planSetFeedPeople(id, people, labelsAsIs)).preview),
+      setFeedPeople: (id, people) => runCommit(() => commitSetFeedPeople(id, people, labelsAsIs)),
     },
     profiles: {
       list: () =>

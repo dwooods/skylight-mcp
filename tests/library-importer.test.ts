@@ -99,8 +99,8 @@ beforeAll(() => {
   proj = path.join(tmp, "importer");
   fs.mkdirSync(proj, { recursive: true });
   fs.writeFileSync(path.join(proj, "package.json"), JSON.stringify({ name: "importer", type: "module", private: true }));
-  // Build, pack exactly what would be published, and unpack it where an importer would find it.
-  execFileSync("npx", ["tsc"], { cwd: repo, stdio: "pipe" });
+  // Pack exactly what would be published (dist/ is built by tests/global-build.ts), and unpack it where an importer would find it.
+  // dist/ is built once by tests/global-build.ts before any test file runs.
   const packOut = execFileSync("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", tmp], { cwd: repo, encoding: "utf8" });
   const tarball = path.join(tmp, (JSON.parse(packOut) as Array<{ filename: string }>)[0]!.filename.replace(/^@/, "").replace("/", "-"));
   const dest = path.join(proj, "node_modules", "@davidwoods", "skylight-mcp");
@@ -125,7 +125,7 @@ describe("library entry, from the importer's side (packed package)", () => {
   it("1b. the created object has exactly the Phase 1 read methods, no more", () => {
     const { out } = runImporter(`${make}\nreturn Object.fromEntries(Object.entries(sky).map(([k, v]) => [k, Object.keys(v).sort()]));`);
     expect(out).toEqual({
-      calendar: ["create", "delete", "events", "previewCreate", "previewDelete", "previewUpdate", "sources", "update"],
+      calendar: ["addFeed", "create", "delete", "events", "previewAddFeed", "previewCreate", "previewDelete", "previewRemoveFeed", "previewSetFeedPeople", "previewUpdate", "removeFeed", "setFeedPeople", "sources", "update"],
       profiles: ["list"],
       labels: ["list"],
       chores: ["list"],
@@ -234,7 +234,7 @@ describe("library entry, from the importer's side (packed package)", () => {
     expect(r.all.chores![0]).toMatchObject({ title: "Dishes", profile: "Alex", points: 2, done: false });
   });
 
-  it("8. no function takes a URL or a feed address", () => {
+  it("8. no function takes a URL or a feed address, except the two feed-add functions (David's exception, 2026-12-04)", () => {
     const r = runImporter(`${make}
       const results = [];
       const attempt = async (fn) => { try { await fn(); results.push("accepted"); } catch { results.push("refused"); } };
@@ -249,6 +249,9 @@ describe("library entry, from the importer's side (packed package)", () => {
     // The shipped type declarations name no URL, feed or host option either.
     const dts = fs.readFileSync(path.join(proj, "node_modules/@davidwoods/skylight-mcp/dist/lib.d.ts"), "utf8");
     expect(dts).not.toMatch(/baseUrl|apiBase|feedUrl|webcal|fetch\??:/i);
+    // The only parameters named for an address are the two feed-add functions' first argument.
+    const addressParams = [...dts.matchAll(/(\w+)\(address: string/g)].map((m) => m[1]).sort();
+    expect(addressParams).toEqual(["addFeed", "previewAddFeed"]);
   });
 
   it("9. a series' occurrence id changes after a time edit, so ids cannot be relied on", () => {
@@ -1009,7 +1012,8 @@ describe("setup entry, from the importer's side (packed package)", () => {
     expect(sent.get("code")).toBe(CODE);
     expect(sent.get("code_verifier")).toBe(o.verifier);
     for (const c of calls.slice(1)) expect(c.auth).toBe(`Bearer ${AT}`);
-    expect(calls[calls.length - 1]!.url).toContain("/source_calendars");
+    // sources() reads source calendars and categories (for feed people, 1.30.0) after the sign-in.
+    expect(calls.slice(1).some((c) => c.url.endsWith("/source_calendars"))).toBe(true);
   });
 
   it("S3. any address that is not the pinned Skylight redirect is refused before any request, and never echoed", () => {
@@ -1647,5 +1651,195 @@ describe("library meal repeats with Skylight's full options (2026-11-20)", { tim
     expect((out as { message: string }).message).toContain("the meals");
     expect(JSON.stringify(out)).not.toContain("SKYLIGHT_SAYS_SECRET");
     expect(writes(calls)).toHaveLength(1);
+  });
+});
+
+// 2026-12-04: subscribed feeds on the library root. The address is a secret: every test below checks that
+// no return value, thrown error or log line carries it, and that it reaches only the body of Skylight's add call.
+describe("library calendar feeds (2026-12-04)", { timeout: 30_000 }, () => {
+  const ADDR = "https://user:hunter2@feeds.example.com/published/2/SECRETTOKEN123?token=abc";
+  const SECRET_PARTS = ["SECRETTOKEN123", "hunter2", "token=abc", "published/2"];
+  const cats = [
+    { id: "11", type: "category", attributes: { label: "Alex", color: "#fff", linked_to_profile: true } },
+    { id: "12", type: "category", attributes: { label: "Sam", color: "#eee", linked_to_profile: true } },
+    { id: "90", type: "category", attributes: { label: "Team", color: "#000", linked_to_profile: false } },
+    { id: "95", type: "category", attributes: { label: "League", color: "#111", linked_to_profile: false } },
+  ];
+  const gmail = { id: "1", type: "source_calendar", attributes: { label: "person.one@example.com", kind: "gmail", role: "owner", editable: true, source_id: "person.one@example.com", default_for_new_events: true }, relationships: { categories: { data: [{ id: "11" }] } } };
+  const other = { id: "2", type: "source_calendar", attributes: { label: "Holidays", kind: "webcal", role: "reader", editable: false, source_id: "https://other.example.org/holidays.ics?key=OTHERSECRET" }, relationships: { categories: { data: [{ id: "90" }] } } };
+  const feed = (links: string[], over: Record<string, unknown> = {}) => ({ id: "3", type: "source_calendar", attributes: { label: "League", kind: "webcal", role: "reader", editable: false, source_id: ADDR, ...over }, relationships: { categories: { data: links.map((id) => ({ id })) } } });
+  const list = (...cals: unknown[]) => ({ data: cals });
+  const echo = { data: { id: "77", type: "webcal_account", attributes: { sync_url: ADDR, name: "League" } } };
+  const fx = (sources: unknown, extra: Record<string, unknown> = {}) =>
+    fixtures({ "/categories": { data: cats }, "/source_calendars": sources, "POST /webcal_accounts": echo, "PUT /source_calendar_categorizations": { data: feed(["95", "11"]) }, "DELETE /source_calendars/3": { success: true }, ...extra });
+  const tryCall = (expr: string) => `try { return { ok: true, value: await ${expr} }; } catch (e) { return { ok: false, name: e.name, code: e.code, status: e.status, eventId: e.eventId, message: String(e.message), keys: Object.keys(e) }; }`;
+  const writes = (calls: Call[]) => calls.filter((c) => c.method && c.method !== "GET");
+  /** The secret is nowhere the importer can see: return value, thrown error, stderr, stdout. */
+  const noSecret = (r: { out: unknown; stderr: string }) => {
+    const seen = JSON.stringify(r.out) + r.stderr;
+    for (const part of SECRET_PARTS) expect(seen).not.toContain(part);
+    expect(seen).not.toContain("OTHERSECRET");
+  };
+  /** The secret went only into the body of POST webcal_accounts, on the pinned host; never in a URL. */
+  const onlyToAddCall = (calls: Call[], expectedPosts: number) => {
+    for (const c of calls) {
+      expect(c.host).toBe("app.ourskylight.com");
+      for (const part of SECRET_PARTS) expect(c.url).not.toContain(part);
+      if (!(c.method === "POST" && c.url.includes("/webcal_accounts"))) for (const part of SECRET_PARTS) expect(String(c.body ?? "")).not.toContain(part);
+    }
+    const posts = calls.filter((c) => c.method === "POST");
+    expect(posts).toHaveLength(expectedPosts);
+    for (const p of posts) expect(JSON.parse(p.body ?? "{}")).toEqual({ sync_url: ADDR });
+  };
+
+  it("F1. previewAddFeed reads only and returns host and people; nothing is sent to the add call", () => {
+    const r = runImporter(`${make}\n${tryCall(`sky.calendar.previewAddFeed(${JSON.stringify(ADDR)}, { people: ["alex"] })`)}`, fx(list(gmail, other)));
+    expect(r.out).toEqual({ ok: true, value: { action: "addFeed", host: "https://feeds.example.com", people: ["Alex"], alreadySynced: false } });
+    expect(writes(r.calls)).toEqual([]);
+    noSecret(r);
+    onlyToAddCall(r.calls, 0);
+  });
+
+  it("F2. addFeed adds once, links the people while keeping Skylight's label, reads back, and returns no address", () => {
+    const r = runImporter(`${make}\n${tryCall(`sky.calendar.addFeed(${JSON.stringify(ADDR)}, { people: ["Alex"] })`)}`, fx({ __sequence: [list(gmail, other), list(gmail, other, feed(["95"])), list(gmail, other, feed(["95", "11"]))] }));
+    expect(r.out).toEqual({ ok: true, value: { status: "added", id: "3", name: "League", host: "https://feeds.example.com", people: ["Alex"] } });
+    const put = r.calls.find((c) => c.method === "PUT");
+    expect(put?.url).toMatch(/\/source_calendars\/3\/source_calendar_categorizations$/);
+    expect(JSON.parse(put!.body!)).toEqual({ categorizations: [{ category_id: "95" }, { category_id: "11" }] });
+    noSecret(r);
+    onlyToAddCall(r.calls, 1);
+  });
+
+  it("F2b. with no people the feed is added under its own label only, and nothing else is written", () => {
+    const r = runImporter(`${make}\n${tryCall(`sky.calendar.addFeed(${JSON.stringify(ADDR)})`)}`, fx({ __sequence: [list(gmail), list(gmail, feed(["95"]))] }));
+    expect(r.out).toEqual({ ok: true, value: { status: "added", id: "3", name: "League", host: "https://feeds.example.com", people: [] } });
+    expect(writes(r.calls).map((c) => c.method)).toEqual(["POST"]);
+    noSecret(r);
+  });
+
+  it("F3. a webcal:// link whose https:// form is synced (and the reverse) is the same feed: already_synced, no add, people untouched", () => {
+    const asWebcal = ADDR.replace("https://", "webcal://").replace("feeds.example.com", "FEEDS.Example.com");
+    const synced = runImporter(`${make}
+      const p = await sky.calendar.previewAddFeed(${JSON.stringify(asWebcal)}, { people: ["Sam"] });
+      const a = await sky.calendar.addFeed(${JSON.stringify(asWebcal)}, { people: ["Sam"] });
+      return { p, a };`, fx(list(gmail, feed(["95", "11"]))));
+    expect(synced.out).toEqual({
+      p: { action: "addFeed", host: "webcal://feeds.example.com", people: ["Sam"], alreadySynced: true },
+      a: { status: "already_synced", id: "3", name: "League", host: "https://feeds.example.com", people: ["Alex"] },
+    });
+    expect(writes(synced.calls)).toEqual([]);
+    noSecret(synced);
+    const reverse = runImporter(`${make}\n${tryCall(`sky.calendar.addFeed(${JSON.stringify(ADDR)})`)}`, fx(list(feed(["95"], { source_id: asWebcal }))));
+    expect(reverse.out).toMatchObject({ ok: true, value: { status: "already_synced", id: "3" } });
+    expect(writes(reverse.calls)).toEqual([]);
+    // Only the scheme and the host's case are ignored: a different path, query or credentials is another feed.
+    for (const near of [ADDR.replace("SECRETTOKEN123", "SECRETTOKEN124"), ADDR.replace("token=abc", "token=ABC"), ADDR.replace("hunter2", "hunter3")]) {
+      const r = runImporter(`${make}\n${tryCall(`sky.calendar.previewAddFeed(${JSON.stringify(near)})`)}`, fx(list(feed(["95"]))));
+      expect(r.out, near).toMatchObject({ ok: true, value: { alreadySynced: false } });
+    }
+  });
+
+  it("F4. bad input is refused by preview AND commit with a stable code and no address in the message, before any write", () => {
+    const cases: Array<[string, string]> = [
+      [`"ftp://feeds.example.com/SECRETTOKEN123"`, "invalid_feed_address"],
+      [`"https://feeds.example.com/SECRETTOKEN123https://feeds.example.com/SECRETTOKEN123"`, "invalid_feed_address"],
+      [`"https://feeds.example.com/SECRETTOKEN123 extra"`, "invalid_feed_address"],
+      [`"feeds.example.com/SECRETTOKEN123"`, "invalid_feed_address"],
+      [`42`, "invalid_feed_address"],
+      [`${JSON.stringify(ADDR)}, { people: ["Nobody"] }`, "unknown_profile"],
+      [`${JSON.stringify(ADDR)}, { people: "Alex" }`, "bad_input"],
+      [`${JSON.stringify(ADDR)}, { people: ["Alex"], host: "evil.example" }`, "bad_input"],
+    ];
+    for (const fn of ["previewAddFeed", "addFeed"]) {
+      for (const [args, code] of cases) {
+        const r = runImporter(`${make}\n${tryCall(`sky.calendar.${fn}(${args})`)}`, fx(list(gmail)));
+        expect(r.out, `${fn}(${args})`).toMatchObject({ ok: false, name: "SkylightWriteError", code });
+        expect(writes(r.calls), `${fn}(${args})`).toEqual([]);
+        noSecret(r);
+      }
+    }
+  });
+
+  it("F5. Skylight's answers are mapped in the library's own words: rejected, already synced, unknown outcome, lost answer that landed", () => {
+    const rejected = runImporter(`${make}\n${tryCall(`sky.calendar.addFeed(${JSON.stringify(ADDR)})`)}`, fx(list(gmail), { "POST /webcal_accounts": { __status: 422, errors: [`That URL is not a Calendar URL: ${ADDR}`] } }));
+    expect(rejected.out).toMatchObject({ ok: false, name: "SkylightWriteError", code: "feed_rejected", status: 422 });
+    // Not even a scrubbed copy of Skylight's text: the scrub is a second layer, not the rule.
+    expect(JSON.stringify(rejected.out)).not.toMatch(/That URL|HTTP 422|feed address hidden/);
+    noSecret(rejected);
+    const dup = runImporter(`${make}\n${tryCall(`sky.calendar.addFeed(${JSON.stringify(ADDR)})`)}`, fx(list(gmail), { "POST /webcal_accounts": { __status: 422, errors: ["That URL is already synced to your Calendar"] } }));
+    expect(dup.out).toEqual({ ok: true, value: { status: "already_synced", id: null, name: null, host: "https://feeds.example.com", people: [] } });
+    const other422 = runImporter(`${make}\n${tryCall(`sky.calendar.addFeed(${JSON.stringify(ADDR)})`)}`, fx(list(gmail), { "POST /webcal_accounts": { __status: 422, errors: [`SKYLIGHT_SAYS ${ADDR}`] } }));
+    expect(other422.out).toMatchObject({ ok: false, code: "skylight_refused", status: 422 });
+    expect(JSON.stringify(other422.out)).not.toContain("SKYLIGHT_SAYS");
+    noSecret(other422);
+    const server = runImporter(`${make}\n${tryCall(`sky.calendar.addFeed(${JSON.stringify(ADDR)})`)}`, fx(list(gmail), { "POST /webcal_accounts": { __status: 500, errors: [`boom ${ADDR}`] } }));
+    expect(server.out).toMatchObject({ ok: false, code: "outcome_unknown" });
+    noSecret(server);
+    const landed = runImporter(`${make}\n${tryCall(`sky.calendar.addFeed(${JSON.stringify(ADDR)})`)}`, fx({ __sequence: [list(gmail), list(gmail, feed(["95"]))] }, { "POST /webcal_accounts": { __throw: true } }));
+    expect(landed.out).toMatchObject({ ok: true, value: { status: "added", id: "3" } });
+    for (const r of [rejected, dup, other422, server, landed]) onlyToAddCall(r.calls, 1);
+  });
+
+  it("F6. an add that never shows is not_confirmed; a link that does not stick is not_confirmed with the feed id", () => {
+    const never = runImporter(`${make}\n${tryCall(`sky.calendar.addFeed(${JSON.stringify(ADDR)})`)}`, fx(list(gmail)));
+    expect(never.out).toMatchObject({ ok: false, code: "not_confirmed" });
+    noSecret(never);
+    const unlinked = runImporter(`${make}\n${tryCall(`sky.calendar.addFeed(${JSON.stringify(ADDR)}, { people: ["Alex"] })`)}`, fx({ __sequence: [list(gmail), list(gmail, feed(["95"]))] }));
+    expect(unlinked.out).toMatchObject({ ok: false, code: "not_confirmed", eventId: "3" });
+    noSecret(unlinked);
+  });
+
+  it("F7. removeFeed: preview writes nothing; feeds only; the default calendar is refused; the delete reads back until gone", () => {
+    const preview = runImporter(`${make}\n${tryCall(`sky.calendar.previewRemoveFeed("3")`)}`, fx(list(gmail, feed(["95", "11"]))));
+    expect(preview.out).toMatchObject({ ok: true, value: { action: "removeFeed", feed: { id: "3", name: "League", host: "https://feeds.example.com", people: ["Alex"] } } });
+    expect(writes(preview.calls)).toEqual([]);
+    noSecret(preview);
+    for (const [id, code, src] of [["1", "not_a_feed", list(gmail)], ["9", "not_found", list(gmail)], ["3", "unsupported", list(feed(["95"], { default_for_new_events: true }))], ["x", "bad_input", list(gmail)]] as const) {
+      for (const fn of ["previewRemoveFeed", "removeFeed"]) {
+        const r = runImporter(`${make}\n${tryCall(`sky.calendar.${fn}(${JSON.stringify(id)})`)}`, fx(src));
+        expect(r.out, `${fn} ${id}`).toMatchObject({ ok: false, code });
+        expect(writes(r.calls)).toEqual([]);
+      }
+    }
+    const done = runImporter(`${make}\n${tryCall(`sky.calendar.removeFeed("3")`)}`, fx({ __sequence: [list(gmail, feed(["95"])), list(gmail, feed(["95"])), list(gmail)] }));
+    expect(done.out).toEqual({ ok: true, value: { removed: true, id: "3" } });
+    expect(writes(done.calls).map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual(["DELETE /api/frames/123/source_calendars/3"]);
+    const stuck = runImporter(`${make}\n${tryCall(`sky.calendar.removeFeed("3")`)}`, fx(list(gmail, feed(["95"]))));
+    expect(stuck.out).toMatchObject({ ok: false, code: "not_confirmed", eventId: "3" });
+    noSecret(stuck);
+  });
+
+  it("F8. setFeedPeople replaces the people, keeps the feed's label, never empties, reads back; no change writes nothing", () => {
+    const preview = runImporter(`${make}\n${tryCall(`sky.calendar.previewSetFeedPeople("3", ["Sam"])`)}`, fx(list(feed(["95", "11"]))));
+    expect(preview.out).toMatchObject({ ok: true, value: { action: "setFeedPeople", feed: { id: "3", people: ["Alex"] }, people: ["Sam"], changes: true } });
+    expect(writes(preview.calls)).toEqual([]);
+    const done = runImporter(`${make}\n${tryCall(`sky.calendar.setFeedPeople("3", ["Sam"])`)}`, fx({ __sequence: [list(feed(["95", "11"])), list(feed(["95", "12"]))] }));
+    expect(done.out).toEqual({ ok: true, value: { id: "3", name: "League", host: "https://feeds.example.com", people: ["Sam"] } });
+    const puts = writes(done.calls);
+    expect(puts).toHaveLength(1);
+    expect(JSON.parse(puts[0]!.body!)).toEqual({ categorizations: [{ category_id: "95" }, { category_id: "12" }] });
+    noSecret(done);
+    const same = runImporter(`${make}\n${tryCall(`sky.calendar.setFeedPeople("3", ["alex"])`)}`, fx(list(feed(["95", "11"]))));
+    expect(same.out).toMatchObject({ ok: true, value: { people: ["Alex"] } });
+    expect(writes(same.calls)).toEqual([]);
+    for (const [args, code] of [[`"3", []`, "bad_input"], [`"3", ["Nobody"]`, "unknown_profile"], [`"1", ["Alex"]`, "not_a_feed"]] as const) {
+      for (const fn of ["previewSetFeedPeople", "setFeedPeople"]) {
+        const r = runImporter(`${make}\n${tryCall(`sky.calendar.${fn}(${args})`)}`, fx(list(gmail, feed(["95", "11"]))));
+        expect(r.out, `${fn}(${args})`).toMatchObject({ ok: false, code });
+        expect(writes(r.calls)).toEqual([]);
+      }
+    }
+    const ignored = runImporter(`${make}\n${tryCall(`sky.calendar.setFeedPeople("3", ["Sam"])`)}`, fx(list(feed(["95", "11"]))));
+    expect(ignored.out).toMatchObject({ ok: false, code: "not_confirmed", eventId: "3" });
+  });
+
+  it("F9. sources() names the people linked to a feed (label left out) and none for an account calendar, with no address", () => {
+    const r = runImporter(`${make}\nreturn (await sky.calendar.sources()).map((s) => ({ id: s.id, kind: s.kind, people: s.people, host: s.host }));`, fx(list(gmail, other, feed(["95", "11", "12"]))));
+    expect(r.out).toEqual([
+      { id: "1", kind: "google", people: [], host: null },
+      { id: "2", kind: "feed", people: [], host: "https://other.example.org" },
+      { id: "3", kind: "feed", people: ["Alex", "Sam"], host: "https://feeds.example.com" },
+    ]);
+    noSecret(r);
   });
 });
