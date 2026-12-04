@@ -99,8 +99,8 @@ beforeAll(() => {
   proj = path.join(tmp, "importer");
   fs.mkdirSync(proj, { recursive: true });
   fs.writeFileSync(path.join(proj, "package.json"), JSON.stringify({ name: "importer", type: "module", private: true }));
-  // Build, pack exactly what would be published, and unpack it where an importer would find it.
-  execFileSync("npx", ["tsc"], { cwd: repo, stdio: "pipe" });
+  // Pack exactly what would be published (dist/ is built by tests/global-build.ts), and unpack it where an importer would find it.
+  // dist/ is built once by tests/global-build.ts before any test file runs.
   const packOut = execFileSync("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", tmp], { cwd: repo, encoding: "utf8" });
   const tarball = path.join(tmp, (JSON.parse(packOut) as Array<{ filename: string }>)[0]!.filename.replace(/^@/, "").replace("/", "-"));
   const dest = path.join(proj, "node_modules", "@davidwoods", "skylight-mcp");

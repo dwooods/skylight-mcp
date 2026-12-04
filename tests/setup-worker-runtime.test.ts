@@ -4,7 +4,6 @@
  * that the sign-in's crypto, token exchange and client work there. Outbound requests never leave
  * the test: Miniflare hands them to `outboundService`, which records them and plays Skylight.
  */
-import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -20,7 +19,7 @@ let mf: Miniflare;
 let result: Record<string, unknown>;
 
 beforeAll(async () => {
-  execFileSync("npx", ["tsc"], { cwd: repo, stdio: "pipe" });
+  // dist/ is built once by tests/global-build.ts before any test file runs.
   const bundle = await build({
     entryPoints: [path.join(repo, "tests/worker-runtime/setup-worker.mjs")],
     bundle: true,
