@@ -25,8 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Library: `calendar.sources()` now also reads categories (one more GET), to name each feed's people.
 - Tests: `dist/` is built once in a Vitest global setup instead of in two suites' `beforeAll`. Run in parallel, one suite's `tsc` could rewrite `dist/` while the other's `npm pack` read it, which failed CI on Node 20 with "npm error encountered unexpected EOF" (2026-11-25 on #136, 2026-12-04 on this release).
 
-### Not verified
-- No live run of the library feed functions; tests fake Skylight. The endpoint calls underneath were run live through the CLI and MCP tools on 2026-11-03. Not known: when a new feed's events first appear, whether an unreachable host fails or adds empty, any limit on feeds per frame.
+### Verification
+- Run live on 2026-12-04 (after the merge, before publishing) with `scripts/library-feeds-live-check.mjs` on a public holidays feed: 21 of 21 checks passed, including `already_synced` for the `webcal://` form of an `https://` feed already added; the feed's events were readable within 2 seconds of the add. Not run live: the error paths. Not known: whether an unreachable host fails or adds empty, any limit on feeds per frame.
 
 ## [1.29.0] - 2026-11-24
 
