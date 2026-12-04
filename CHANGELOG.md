@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.31.0] - 2026-12-04
+
+### Added
+- Library, from Mantel's review of 1.30.0 (relayed by David, 2026-12-04), both additive:
+  - `calendar.previewAddFeed` now also returns `existing`: when `alreadySynced` is true, the feed already synced as `{ id, name, host, people }` (the same shape as elsewhere, scheme and host only), so the page can name the calendar before the commit; `null` otherwise.
+  - The feed writes (`addFeed`, `removeFeed`, `setFeedPeople`) put the synced calendar's id in a new `feedId` field on any `SkylightWriteError` that carries an id. Most usefully: an add whose people did not link is `not_confirmed` with `feedId` set (the feed exists; offer `setFeedPeople`, not another add). `eventId` still holds the same value, so code reading it keeps working.
+
 ## [1.30.0] - 2026-12-04
 
 ### Added

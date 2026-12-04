@@ -17,7 +17,7 @@ import { getCategories } from "./api/endpoints/categories.js";
 import { addCalendarFeed, checkFeedUrl, readBackUntil, removeSourceCalendar, setSourceCalendarCategories } from "./api/endpoints/source-calendars.js";
 import type { CategoryResource, SourceCalendarResource } from "./api/types.js";
 import { redactFeedUrl } from "./utils/redact.js";
-import { afterWrite, asRead, mapWriteFailure, settleUnknown, sourceLabels, writeError } from "./lib-writes.js";
+import { afterWrite, asRead, mapWriteFailure, settleUnknown, sourceLabels, writeError, type SkylightWriteError } from "./lib-writes.js";
 
 /** A subscribed feed as the library shows it. Never its address: `host` is the scheme and host only. */
 export interface FeedDto {
@@ -47,6 +47,11 @@ export interface AddFeedPreview {
    * with the same rest): `addFeed` would add nothing and return the existing feed.
    */
   alreadySynced: boolean;
+  /**
+   * The feed already synced, when `alreadySynced` is true (its id, name, host and people as they are now);
+   * null otherwise. `host` is the stored link's scheme and host, which may be another scheme form than the one given.
+   */
+  existing: FeedDto | null;
 }
 
 /**
@@ -219,7 +224,7 @@ interface AddPlan {
 const ADD_KEYS = new Set(["people"]);
 
 /** The one check behind previewAddFeed and addFeed. It only reads; nothing is sent to Skylight's add call. */
-export function planAddFeed(address: unknown, options: unknown): Promise<AddPlan> {
+export function planAddFeed(address: unknown, options: unknown, labelsAsIs: boolean): Promise<AddPlan> {
   return asRead(async () => {
     if (typeof address !== "string") throw writeError("invalid_feed_address", "The address must be text.");
     const check = checkFeedUrl(address);
@@ -241,7 +246,13 @@ export function planAddFeed(address: unknown, options: unknown): Promise<AddPlan
     const host = feedHost(check.url);
     if (!host) throw writeError("invalid_feed_address", "That is not a valid web address.");
     return {
-      preview: { action: "addFeed", host, people: people.names, alreadySynced: existing !== null },
+      preview: {
+        action: "addFeed",
+        host,
+        people: people.names,
+        alreadySynced: existing !== null,
+        existing: existing ? toFeed(existing, categories, labelsAsIs) : null,
+      },
       address: check.url,
       key,
       peopleIds: people.ids,
@@ -262,8 +273,26 @@ function alreadySynced(plan: AddPlan, cal: SourceCalendarResource | null, labels
   return { status: "already_synced", ...toFeed(cal, plan.categories, labelsAsIs) };
 }
 
-export async function commitAddFeed(address: unknown, options: unknown, labelsAsIs: boolean): Promise<AddFeedResult> {
-  const plan = await planAddFeed(address, options);
+/**
+ * Every feed write's errors that carry a record id carry it as `feedId` too (Mantel, 2026-12-04): the id is
+ * the synced calendar's, and `eventId` is kept for importers that already read it.
+ */
+async function tagFeedId<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    const e = error as SkylightWriteError | null;
+    if (e?.name === "SkylightWriteError" && e.eventId !== undefined) e.feedId = e.eventId;
+    throw error;
+  }
+}
+
+export function commitAddFeed(address: unknown, options: unknown, labelsAsIs: boolean): Promise<AddFeedResult> {
+  return tagFeedId(() => addFeedOnce(address, options, labelsAsIs));
+}
+
+async function addFeedOnce(address: unknown, options: unknown, labelsAsIs: boolean): Promise<AddFeedResult> {
+  const plan = await planAddFeed(address, options, labelsAsIs);
   if (plan.existing) return alreadySynced(plan, plan.existing, labelsAsIs);
 
   try {
@@ -358,7 +387,11 @@ export function planRemoveFeed(idInput: unknown, labelsAsIs: boolean): Promise<R
   });
 }
 
-export async function commitRemoveFeed(idInput: unknown, labelsAsIs: boolean): Promise<{ removed: true; id: string }> {
+export function commitRemoveFeed(idInput: unknown, labelsAsIs: boolean): Promise<{ removed: true; id: string }> {
+  return tagFeedId(() => removeFeedOnce(idInput, labelsAsIs));
+}
+
+async function removeFeedOnce(idInput: unknown, labelsAsIs: boolean): Promise<{ removed: true; id: string }> {
   const plan = await planRemoveFeed(idInput, labelsAsIs);
   const gone = (list: SourceCalendarResource[]): boolean => !list.some((c) => String(c.id) === plan.id);
   try {
@@ -399,7 +432,11 @@ export function planSetFeedPeople(idInput: unknown, peopleInput: unknown, labels
   });
 }
 
-export async function commitSetFeedPeople(idInput: unknown, peopleInput: unknown, labelsAsIs: boolean): Promise<FeedDto> {
+export function commitSetFeedPeople(idInput: unknown, peopleInput: unknown, labelsAsIs: boolean): Promise<FeedDto> {
+  return tagFeedId(() => setFeedPeopleOnce(idInput, peopleInput, labelsAsIs));
+}
+
+async function setFeedPeopleOnce(idInput: unknown, peopleInput: unknown, labelsAsIs: boolean): Promise<FeedDto> {
   const plan = await planSetFeedPeople(idInput, peopleInput, labelsAsIs);
   if (!plan.preview.changes) return plan.preview.feed;
   try {
