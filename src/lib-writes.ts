@@ -45,14 +45,17 @@ export type WriteErrorCode =
   | "skylight_refused"
   | "outcome_unknown"
   | "not_confirmed"
-  | "read_failed";
+  | "read_failed"
+  | "invalid_feed_address"
+  | "feed_rejected"
+  | "not_a_feed";
 
 export interface SkylightWriteError extends Error {
   name: "SkylightWriteError";
   code: WriteErrorCode;
-  /** HTTP status, for `skylight_refused` only. */
+  /** HTTP status, for `skylight_refused` and `feed_rejected` only. */
   status?: number;
-  /** The id Skylight gave the record (event or meal), for `not_confirmed` only. */
+  /** The id Skylight gave the record (event, meal or synced calendar), for `not_confirmed` only. */
   eventId?: string;
   /** The ids that were not accepted, for `unknown_profile`, `unknown_label` and `label_not_assignable`. */
   ids?: string[];

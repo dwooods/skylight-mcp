@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.30.0] - 2026-12-04
+
+### Added
+- Library: subscribed calendar feeds on the package root, for Mantel's "Add a calendar" page (asked for and approved by David, 2026-12-04). Each write is a preview/commit pair with identical arguments that shares one plan, re-reads before writing, and reads back after.
+  - `calendar.previewAddFeed(address, { people })` reads only and returns `{ action, host, people, alreadySynced }`; `calendar.addFeed(address, { people })` adds the feed, links the named profiles while keeping the label Skylight makes for it, reads back, and returns `{ status: "added" | "already_synced", id, name, host, people }`.
+  - `calendar.previewRemoveFeed(id)` / `removeFeed(id)`: feeds only (`not_a_feed` for an account calendar; the calendar new events are saved to is refused), read back until gone.
+  - `calendar.previewSetFeedPeople(id, people)` / `setFeedPeople(id, people)`: replaces the linked profiles, keeps the feed's own label, never empty, no write when nothing changes.
+  - `SourceDto.people`: names of the profiles linked to a feed (empty for account calendars).
+  - New error codes: `invalid_feed_address` (with the reason, never the address), `feed_rejected` (Skylight could not read it as a calendar, 422), `not_a_feed`.
+- The `webcal://`, `webcals://`, `https://` and `http://` forms of one link count as one feed (host case ignored, the rest compared exactly), so `addFeed` returns `already_synced` instead of a second calendar. Skylight on its own matches the exact text only (seen live 2026-11-03). Asked for by David, 2026-12-04.
+
+### Security
+- These are the only two root functions that accept an address, an exception to "no export accepts a feed address" approved by David on 2026-12-04. The address goes only into the body of Skylight's add call on the pinned host; it is never returned, logged or put in an error, and Skylight's response text (which can echo it) is never passed through. Covered by importer-side tests that search every return value, thrown error, stderr line and request for it, mutation-checked.
+
+### Changed
+- Library: `calendar.sources()` now also reads categories (one more GET), to name each feed's people.
+
+### Not verified
+- No live run of the library feed functions; tests fake Skylight. The endpoint calls underneath were run live through the CLI and MCP tools on 2026-11-03. Not known: when a new feed's events first appear, whether an unreachable host fails or adds empty, any limit on feeds per frame.
+
 ## [1.29.0] - 2026-11-24
 
 ### Added
