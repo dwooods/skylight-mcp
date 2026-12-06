@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Library, asked for by Mantel (relayed by David, 2026-12-06), both additive:
+  - `SeriesInput.weekdays` for `every: "week"`: a weekly series on several days, e.g. `["MO", "WE", "FR"]` (Sunday-first, no duplicates, at least one). The start's weekday must be in the set, else `invalid_repeat` (as for meals): RFC 5545 would make an off-pattern start an extra occurrence, so the library refuses rather than guess. The plan's `rule`, `first` and `last` cover every day ("every week on Mon, Wed and Fri, last on ..."); `count` counts occurrences (each day once), still at most 120; the 731-day span is unchanged. Sent as one rule with a BYDAY list; the read-back compares the stored day set. **The create request is not yet captured from the Skylight app for events (only for meals); do not release until it is.**
+  - `EventDto.repeat`: the stored rule's parts for a series made anywhere, `{ every, interval, weekdays?, monthlyOn?, until }` (as meals), `{ every: "other" }`, or `null` for a one-off or a detached occurrence. `until` is the last local date an occurrence can start: an event rule's UNTIL is an instant (end of a UTC day), so a 4 PM Pacific series ending on a Tuesday stores Wednesday's UTC date.
+
 ## [1.31.0] - 2026-12-04
 
 ### Added

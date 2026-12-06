@@ -101,7 +101,8 @@ export interface CreateEventInput {
    * Make it a repeating series. `every`: "day", "week", "month" or "year"; `interval` (default 1);
    * monthly `monthlyOn`: "date" (the start's day, default) or "weekday" (e.g. the 3rd Tuesday, from
    * the start); end with `until` (YYYY-MM-DD) or `count`. Daily and weekly need an end; monthly and
-   * yearly may be open-ended. Weekly repeats on the start's weekday only.
+   * yearly may be open-ended. Weekly repeats on the start's weekday, or on `weekdays` (Sunday-first,
+   * which must include the start's weekday, else `invalid_repeat`).
    */
   repeat?: SeriesInput;
 }
@@ -225,6 +226,8 @@ interface CreatePlan {
   source: "skylight" | "google";
   /** FREQ of a series, for the read-back; null for a one-off. */
   freq: string | null;
+  /** Weekly only: the BYDAY list sent, e.g. "MO,WE,FR"; the read-back must hold the same days. */
+  byDay: string | null;
 }
 
 /** The one check behind previewCreate and create. Reads categories and calendars fresh every time. */
@@ -365,7 +368,8 @@ async function planCreateInner(input: unknown, timeZone: string, labelsAsIs: boo
     warnings: series ? [...series.warnings] : [],
   };
   const freq = series ? /FREQ=([A-Z]+)/.exec(series.rrule)![1]! : null;
-  return { preview, body, startDate, endDate, startMs, endMs, categoryIds, source: target ? "google" : "skylight", freq };
+  const byDay = series && freq === "WEEKLY" ? /BYDAY=([A-Z,]+)/.exec(series.rrule)![1]! : null;
+  return { preview, body, startDate, endDate, startMs, endMs, categoryIds, source: target ? "google" : "skylight", freq, byDay };
 }
 
 function isPassThrough(error: unknown): boolean {
@@ -455,6 +459,11 @@ function matchesPlan(event: CalendarEventResource, plan: CreatePlan, categoryIds
   if (plan.freq !== null) {
     const rule = Array.isArray(a.rrule) ? a.rrule.join(";") : "";
     if (a.recurring !== true || !rule.includes(`FREQ=${plan.freq}`)) return false;
+    if (plan.byDay !== null) {
+      // Compare the day sets, not the text: Skylight may reorder a rule's parts.
+      const stored = /BYDAY=([A-Z,]+)/.exec(rule)?.[1]?.split(",").sort().join(",") ?? "";
+      if (stored !== plan.byDay.split(",").sort().join(",")) return false;
+    }
   } else if (a.recurring === true) return false;
   const stored = new Set(categoryIdsOf(event));
   return plan.categoryIds.every((id) => stored.has(id));
