@@ -3,8 +3,10 @@
  *
  * Every rule shape here was captured from the Skylight web app (skylight-api-findings.md):
  * - daily / weekly: FREQ, INTERVAL, UNTIL, WKST=SU (+ BYDAY for weekly), as create_calendar_event sends.
- *   Weekly with several `weekdays` sends a BYDAY list (MO,WE,FR): NOT YET CAPTURED for events (only for
- *   meals, 2026-11-20); see skylight-api-findings.md before relying on it.
+ *   Weekly with several `weekdays` sends a BYDAY list in Sunday-first order (BYDAY=MO,TU,WE), as the web app's
+ *   event form does (captured 2026-12-06). The app sends UNTIL as the picked date at T235959Z, which drops an
+ *   evening occurrence on that date in the Americas (seen live: a 7 PM PDT Tuesday on the until date was not
+ *   shown); this code sends the end of the UTC day of the last start, so that day is kept.
  * - monthly by date: FREQ=MONTHLY;INTERVAL;[UNTIL];BYMONTHDAY=d
  * - monthly by weekday: FREQ=MONTHLY;INTERVAL;[UNTIL];BYSETPOS=n;BYDAY=XX
  * - yearly: FREQ=YEARLY;INTERVAL;[UNTIL] (the date comes from the start)

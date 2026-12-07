@@ -721,8 +721,8 @@ describe("library writes stage 2: series create, update, delete (2026-11-16)", (
 
   it("W1. a weekly series on several weekdays: the preview covers every day, create sends one BYDAY list, and the read shows the set", () => {
     const input = { title: "Practice", start: "2037-03-02T16:00", end: "2037-03-02T17:00", calendar: "skylight", repeat: { every: "week", weekdays: ["MO", "WE", "FR"], until: "2037-03-13" } };
-    // As Skylight returns calendar rules: parts reordered (FREQ;WKST;UNTIL;INTERVAL;BYDAY).
-    const stored = ev("4101-2119651200", { summary: "Practice", starts_at: "2037-03-02T16:00:00.000-08:00", ends_at: "2037-03-02T17:00:00.000-08:00", recurring: true, recurring_config: true, rrule: ["RRULE:FREQ=WEEKLY;WKST=SU;UNTIL=20370313T235959Z;INTERVAL=1;BYDAY=MO,WE,FR"] }, []);
+    // Stored and returned exactly as sent, as the live capture of 2026-12-06 showed for a multi-day rule.
+    const stored = ev("4101-2119651200", { summary: "Practice", starts_at: "2037-03-02T16:00:00.000-08:00", ends_at: "2037-03-02T17:00:00.000-08:00", recurring: true, recurring_config: true, rrule: ["RRULE:FREQ=WEEKLY;INTERVAL=1;UNTIL=20370313T235959Z;WKST=SU;BYDAY=MO,WE,FR"] }, []);
     const { out, calls } = runImporter(
       `${make}\nconst p = await sky.calendar.previewCreate(${JSON.stringify(input)});\nconst e = await sky.calendar.create(${JSON.stringify(input)});\nreturn { p, e };`,
       fx({ data: [stored] }, { "POST /calendar_events": { data: { id: "4101-2119651200", type: "calendar_event", attributes: {} } } })
