@@ -7,10 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.32.0] - 2026-12-06
+
 ### Added
 - Library, asked for by Mantel (relayed by David, 2026-12-06), both additive:
   - `SeriesInput.weekdays` for `every: "week"`: a weekly series on several days, e.g. `["MO", "WE", "FR"]` (Sunday-first, no duplicates, at least one). The start's weekday must be in the set, else `invalid_repeat` (as for meals): RFC 5545 would make an off-pattern start an extra occurrence, so the library refuses rather than guess. The plan's `rule`, `first` and `last` cover every day ("every week on Mon, Wed and Fri, last on ..."); `count` counts occurrences (each day once), still at most 120; the 731-day span is unchanged. Sent as one rule with a BYDAY list, the shape the Skylight web app's event form sends (captured 2026-12-06: `RRULE:FREQ=WEEKLY;INTERVAL=1;UNTIL=…T235959Z;WKST=SU;BYDAY=MO,TU,WE`, stored and returned as sent, one `seriesId` across all days); the read-back compares the stored day set. The end is still the end of the UTC day of the last start: the app sends the picked date itself, and on a live 7 PM Pacific series "until Tue" the Tuesday was not shown.
   - Live check script `scripts/event-weekdays-live-check.mjs` (create, scope all time change, scope one, delete one, future and all; writes to Skylight's own calendar and cleans up).
+
+### Verification
+- Captured from the Skylight web app on 2026-12-06 (Payload and Response only): a Mon/Tue/Wed weekly event, its read (one `seriesId` across days, rule returned as sent), a scope-one edit as read (`detached`, no rule), and a scope-`all` delete through the MCP tool that also removed the detached day.
+- Run live on 2026-12-06 from the branch on the Mac with `scripts/event-weekdays-live-check.mjs`, on Skylight's own calendar: 14 of 14 checks passed. Create Mon/Wed/Fri 7 PM Apr 5 to 23, 2027 (9 occurrences, including the 7 PM Friday on the until date), one `seriesId`, `repeat` read as MO,WE,FR until the 23rd; update scope `all` to 6 PM kept all 9 days and the day set; scope `one` on a Wednesday detached only that day; delete `one`, `future` from a Wednesday (the Monday before it stayed) and `all` (the detached day included). Not run live: a multi-day series on a Google calendar, `count`, and `interval` above 1 with several days.
   - `EventDto.repeat`: the stored rule's parts for a series made anywhere, `{ every, interval, weekdays?, monthlyOn?, until }` (as meals), `{ every: "other" }`, or `null` for a one-off or a detached occurrence. `until` is the last local date an occurrence can start: an event rule's UNTIL is an instant (end of a UTC day), so a 4 PM Pacific series ending on a Tuesday stores Wednesday's UTC date.
 
 ## [1.31.0] - 2026-12-04
