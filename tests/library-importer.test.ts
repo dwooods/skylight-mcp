@@ -719,6 +719,92 @@ describe("library writes stage 2: series create, update, delete (2026-11-16)", (
     expect(out).toMatchObject({ ok: false, code: "not_confirmed", eventId: "4002" });
   }, 30_000);
 
+  it("W1. a weekly series on several weekdays: the preview covers every day, create sends one BYDAY list, and the read shows the set", () => {
+    const input = { title: "Practice", start: "2037-03-02T16:00", end: "2037-03-02T17:00", calendar: "skylight", repeat: { every: "week", weekdays: ["MO", "WE", "FR"], until: "2037-03-13" } };
+    // Stored and returned exactly as sent, as the live capture of 2026-12-06 showed for a multi-day rule.
+    const stored = ev("4101-2119651200", { summary: "Practice", starts_at: "2037-03-02T16:00:00.000-08:00", ends_at: "2037-03-02T17:00:00.000-08:00", recurring: true, recurring_config: true, rrule: ["RRULE:FREQ=WEEKLY;INTERVAL=1;UNTIL=20370313T235959Z;WKST=SU;BYDAY=MO,WE,FR"] }, []);
+    const { out, calls } = runImporter(
+      `${make}\nconst p = await sky.calendar.previewCreate(${JSON.stringify(input)});\nconst e = await sky.calendar.create(${JSON.stringify(input)});\nreturn { p, e };`,
+      fx({ data: [stored] }, { "POST /calendar_events": { data: { id: "4101-2119651200", type: "calendar_event", attributes: {} } } })
+    );
+    const o = out as { p: { repeat: Record<string, unknown>; warnings: string[] }; e: Record<string, unknown> };
+    expect(o.p.repeat).toEqual({
+      rule: "every week on Mon, Wed and Fri, last on 2037-03-13",
+      first: ["2037-03-02", "2037-03-04", "2037-03-06", "2037-03-09", "2037-03-11", "2037-03-13"],
+      skipped: [],
+      last: "2037-03-13",
+    });
+    const post = writes(calls);
+    expect(post).toHaveLength(1);
+    expect(JSON.parse(post[0]!.body!).rrule).toEqual(["RRULE:FREQ=WEEKLY;INTERVAL=1;UNTIL=20370313T235959Z;WKST=SU;BYDAY=MO,WE,FR"]);
+    // 03-13 16:00 is PDT (DST starts 03-08), 23:00Z, so UNTIL is the 13th.
+    expect(o.e).toMatchObject({ recurring: true, seriesId: "4101", repeat: { every: "week", interval: 1, weekdays: ["MO", "WE", "FR"], until: "2037-03-13" } });
+  }, 30_000);
+
+  it("W2. several weekdays: count counts occurrences, interval skips whole weeks, and bad day lists are refused before any write", () => {
+    const base = { title: "X", start: "2037-03-04T09:00", end: "2037-03-04T10:00", calendar: "skylight" };
+    const { out, calls } = runImporter(
+      `${make}
+      const r = {};
+      r.count = (await sky.calendar.previewCreate({ ...${JSON.stringify(base)}, repeat: { every: "week", weekdays: ["MO", "WE", "FR"], count: 4 } })).repeat;
+      r.fortnight = (await sky.calendar.previewCreate({ ...${JSON.stringify(base)}, repeat: { every: "week", interval: 2, weekdays: ["TU", "WE"], until: "2037-03-31" } })).repeat.first;
+      r.one = (await sky.calendar.previewCreate({ ...${JSON.stringify(base)}, repeat: { every: "week", weekdays: ["WE"], count: 2 } })).repeat.rule;
+      const bad = [
+        { every: "week", weekdays: ["MO", "FR"], count: 2 },
+        { every: "week", weekdays: [], count: 2 },
+        { every: "week", weekdays: ["WE", "MO"], count: 2 },
+        { every: "week", weekdays: ["WE", "WE"], count: 2 },
+        { every: "week", weekdays: ["Wed"], count: 2 },
+        { every: "week", weekdays: "WE", count: 2 },
+        { every: "day", weekdays: ["WE"], count: 2 },
+        { every: "month", weekdays: ["WE"], count: 2 },
+      ];
+      r.bad = [];
+      for (const b of bad) { try { await sky.calendar.create({ ...${JSON.stringify(base)}, repeat: b }); r.bad.push("ok"); } catch (e) { r.bad.push(e.name + ":" + e.code + ":" + e.message); } }
+      return r;`,
+      fx({ data: [] })
+    );
+    const r = out as { count: { rule: string; first: string[]; last: string }; fortnight: string[]; one: string; bad: string[] };
+    // Start Wed 03-04: Mon 03-02 is before the start and is not an occurrence.
+    expect(r.count).toMatchObject({ rule: "every week on Mon, Wed and Fri, last on 2037-03-11", first: ["2037-03-04", "2037-03-06", "2037-03-09", "2037-03-11"], last: "2037-03-11" });
+    expect(r.fortnight).toEqual(["2037-03-04", "2037-03-17", "2037-03-18", "2037-03-31"]);
+    expect(r.one).toBe("every week on Wednesday, last on 2037-03-11");
+    expect(r.bad).toHaveLength(8);
+    for (const b of r.bad) expect(b).toMatch(/^SkylightWriteError:invalid_repeat:/);
+    expect(r.bad[0]).toContain("must include the start's weekday (WE)");
+    expect(writes(calls)).toEqual([]);
+  }, 30_000);
+
+  it("W3. a series create is not confirmed if Skylight stored other days than asked", () => {
+    const input = { title: "Practice", start: "2037-03-02T16:00", end: "2037-03-02T17:00", calendar: "skylight", repeat: { every: "week", weekdays: ["MO", "WE", "FR"], until: "2037-03-13" } };
+    const stored = ev("4102-2119651200", { summary: "Practice", starts_at: "2037-03-02T16:00:00.000-08:00", ends_at: "2037-03-02T17:00:00.000-08:00", recurring: true, recurring_config: true, rrule: ["RRULE:FREQ=WEEKLY;WKST=SU;UNTIL=20370314T235959Z;INTERVAL=1;BYDAY=MO"] }, []);
+    const { out } = runImporter(
+      `${make}\n${attempt(`sky.calendar.create(${JSON.stringify(input)})`)}`,
+      fx({ data: [stored] }, { "POST /calendar_events": { data: { id: "4102-2119651200" } } })
+    );
+    expect(out).toMatchObject({ ok: false, code: "not_confirmed", eventId: "4102-2119651200" });
+  }, 30_000);
+
+  it("W4. reads: a series' rule parts for rules made anywhere; null for one-offs and detached occurrences; other for rules the library does not model", () => {
+    const google = ev("6101-2119392000", { summary: "Lessons", source: "google", recurring: true, recurring_config: true, rrule: ["RRULE:FREQ=WEEKLY;BYDAY=TU,TH"], timezone: "America/Los_Angeles" });
+    const holiday = ev("6102", { summary: "Holiday", source: "ics_link", editable: false, recurring: true, rrule: ["RRULE:FREQ=YEARLY;COUNT=6"] });
+    // A 4 PM PST Tuesday: its last start, 03-03 16:00 PST, is 03-04 00:00Z, so UNTIL names the UTC 4th; the read says the 3rd.
+    const evening = ev("6104-2119392000", { summary: "Swim", recurring: true, recurring_config: true, starts_at: "2037-02-03T16:00:00.000-08:00", ends_at: "2037-02-03T17:00:00.000-08:00", rrule: ["RRULE:FREQ=WEEKLY;WKST=SU;UNTIL=20370304T235959Z;INTERVAL=1;BYDAY=TU"] });
+    const allDay = ev("6103-2119392000", { summary: "Bins", all_day: true, starts_at: "2037-03-03", ends_at: "2037-03-04", recurring: true, recurring_config: true, rrule: ["RRULE:FREQ=WEEKLY;INTERVAL=1;UNTIL=20370331T235959Z;WKST=SU;BYDAY=TU"] });
+    const { out } = runImporter(
+      `${make}\nreturn (await sky.calendar.events({ from: "2037-03-03", to: "2037-03-03" })).map((e) => [e.id, e.repeat]);`,
+      fx({ data: [oneOff, detached, google, holiday, allDay, evening] })
+    );
+    expect(out).toEqual([
+      ["5001", null],
+      ["7001", null],
+      ["6101-2119392000", { every: "week", interval: 1, weekdays: ["TU", "TH"], until: null }],
+      ["6102", { every: "other" }],
+      ["6103-2119392000", { every: "week", interval: 1, weekdays: ["TU"], until: "2037-03-31" }],
+      ["6104-2119392000", { every: "week", interval: 1, weekdays: ["TU"], until: "2037-03-03" }],
+    ]);
+  }, 30_000);
+
   it("U1. every event carries a version and whether it was edited on its own; the version moves when notes change", () => {
     const { out } = runImporter(
       `${make}\nconst a = await sky.calendar.events({ from: "2037-03-03", to: "2037-03-03" });\nreturn a.map((e) => ({ id: e.id, version: e.version, detached: e.detached }));`,

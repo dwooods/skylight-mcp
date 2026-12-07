@@ -2,7 +2,11 @@
  * Repeating-series rules for the library's event create (daily, weekly, monthly, yearly).
  *
  * Every rule shape here was captured from the Skylight web app (skylight-api-findings.md):
- * - daily / weekly: FREQ, INTERVAL, UNTIL, WKST=SU (+ one BYDAY for weekly), as create_calendar_event sends
+ * - daily / weekly: FREQ, INTERVAL, UNTIL, WKST=SU (+ BYDAY for weekly), as create_calendar_event sends.
+ *   Weekly with several `weekdays` sends a BYDAY list in Sunday-first order (BYDAY=MO,TU,WE), as the web app's
+ *   event form does (captured 2026-12-06). The app sends UNTIL as the picked date at T235959Z, which drops an
+ *   evening occurrence on that date in the Americas (seen live: a 7 PM PDT Tuesday on the until date was not
+ *   shown); this code sends the end of the UTC day of the last start, so that day is kept.
  * - monthly by date: FREQ=MONTHLY;INTERVAL;[UNTIL];BYMONTHDAY=d
  * - monthly by weekday: FREQ=MONTHLY;INTERVAL;[UNTIL];BYSETPOS=n;BYDAY=XX
  * - yearly: FREQ=YEARLY;INTERVAL;[UNTIL] (the date comes from the start)
@@ -17,6 +21,7 @@ import { addDays, zonedToEpoch } from "./schedule.js";
 
 const DAY_CODES = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"] as const;
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const SHORT_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const ORDINAL = ["", "1st", "2nd", "3rd", "4th", "5th"];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -27,8 +32,13 @@ export interface SeriesInput {
   monthlyOn?: "date" | "weekday";
   /** Last day a series may land on, YYYY-MM-DD. */
   until?: string;
-  /** Number of occurrences. Give until or count, not both. */
+  /** Number of occurrences (each day of a multi-day week counts once). Give until or count, not both. */
   count?: number;
+  /**
+   * Weekly only: the days of the week, Sunday-first ("SU", "MO", ... "SA"), no duplicates, at least one,
+   * and including the start's own weekday. Left out: the start's weekday only.
+   */
+  weekdays?: ("SU" | "MO" | "TU" | "WE" | "TH" | "FR" | "SA")[];
 }
 
 export interface SeriesPlan {
@@ -86,7 +96,7 @@ function utcDate(epochMs: number): string {
 export function planSeries(input: unknown, startDate: string, startTime: string, timeZone: string): SeriesPlan {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new SeriesError("repeat must be an object.");
   const raw = input as Record<string, unknown>;
-  const known = new Set(["every", "interval", "monthlyOn", "until", "count"]);
+  const known = new Set(["every", "interval", "monthlyOn", "until", "count", "weekdays"]);
   for (const k of Object.keys(raw)) if (!known.has(k)) throw new SeriesError(`Unknown repeat field "${k}".`);
   const every = raw.every;
   if (every !== "day" && every !== "week" && every !== "month" && every !== "year") {
@@ -102,6 +112,18 @@ export function planSeries(input: unknown, startDate: string, startTime: string,
     throw new SeriesError('repeat.monthlyOn must be "date" or "weekday".');
   }
   const monthlyOn = raw.monthlyOn === "weekday" ? "weekday" : "date";
+  if (raw.weekdays !== undefined && every !== "week") throw new SeriesError("repeat.weekdays applies to weekly series only.");
+  let weekdays: number[] | null = null;
+  if (raw.weekdays !== undefined) {
+    const list = raw.weekdays;
+    if (!Array.isArray(list) || list.length === 0) throw new SeriesError("repeat.weekdays must be a list of at least one day (SU, MO, TU, WE, TH, FR, SA).");
+    const idx = list.map((d) => (typeof d === "string" ? (DAY_CODES as readonly string[]).indexOf(d) : -1));
+    if (idx.some((i) => i < 0)) throw new SeriesError("repeat.weekdays takes SU, MO, TU, WE, TH, FR, SA.");
+    for (let i = 1; i < idx.length; i++) {
+      if (idx[i]! <= idx[i - 1]!) throw new SeriesError("repeat.weekdays must be in Sunday-first order with no day twice.");
+    }
+    weekdays = idx;
+  }
   const hasUntil = raw.until !== undefined;
   const hasCount = raw.count !== undefined;
   if (hasUntil && hasCount) throw new SeriesError("Give repeat.until or repeat.count, not both.");
@@ -126,13 +148,27 @@ export function planSeries(input: unknown, startDate: string, startTime: string,
   const horizon = until ?? (count !== null ? maxDate : every === "month" ? ymd(sy + 2, sm, Math.min(sd, 28)) : every === "year" ? ymd(sy + 8, sm, Math.min(sd, 28)) : maxDate);
 
   const weekday = dow(sy, sm, sd);
+  if (weekdays !== null && !weekdays.includes(weekday)) {
+    throw new SeriesError(`repeat.weekdays must include the start's weekday (${DAY_CODES[weekday]}): pick a start on one of the days.`);
+  }
+  const days = weekdays ?? [weekday];
   const nth = Math.ceil(sd / 7);
   const dates: string[] = [];
   const skipped: string[] = [];
   const stop = (date: string): boolean => date > horizon || (count !== null && dates.length >= count);
-  if (every === "day" || every === "week") {
-    const step = every === "day" ? interval : 7 * interval;
-    for (let date = startDate; !stop(date); date = addDays(date, step)) dates.push(date);
+  if (every === "day") {
+    for (let date = startDate; !stop(date); date = addDays(date, interval)) dates.push(date);
+  } else if (every === "week") {
+    // Weeks start on Sunday (WKST=SU); each chosen day of every interval-th week, from the start on.
+    const sunday = addDays(startDate, -weekday);
+    weeks: for (let week = sunday; ; week = addDays(week, 7 * interval)) {
+      for (const d of days) {
+        const date = addDays(week, d);
+        if (date < startDate) continue;
+        if (stop(date)) break weeks;
+        dates.push(date);
+      }
+    }
   } else if (every === "month") {
     for (let k = 0; ; k++) {
       const months = sm - 1 + k * interval;
@@ -168,14 +204,15 @@ export function planSeries(input: unknown, startDate: string, startTime: string,
   const last = bounded ? dates[dates.length - 1]! : null;
   const untilPart = last !== null ? `UNTIL=${utcDate(zonedToEpoch(last, startTime, timeZone))}T235959Z` : null;
   const code = DAY_CODES[weekday]!;
+  const listText = (names: string[]): string => (names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
   let rrule: string;
   let rule: string;
   const each = (unit: string): string => (interval === 1 ? `every ${unit}` : `every ${interval} ${unit}s`);
   if (every === "day" || every === "week") {
     const parts = [`FREQ=${every === "day" ? "DAILY" : "WEEKLY"}`, `INTERVAL=${interval}`, untilPart!, "WKST=SU"];
-    if (every === "week") parts.push(`BYDAY=${code}`);
+    if (every === "week") parts.push(`BYDAY=${days.map((d) => DAY_CODES[d]).join(",")}`);
     rrule = `RRULE:${parts.join(";")}`;
-    rule = every === "day" ? each("day") : `${each("week")} on ${DAY_NAMES[weekday]}`;
+    rule = every === "day" ? each("day") : `${each("week")} on ${days.length === 1 ? DAY_NAMES[days[0]!] : listText(days.map((d) => SHORT_NAMES[d]!))}`;
   } else if (every === "month") {
     const by = monthlyOn === "date" ? [`BYMONTHDAY=${sd}`] : [`BYSETPOS=${nth}`, `BYDAY=${code}`];
     rrule = `RRULE:${["FREQ=MONTHLY", `INTERVAL=${interval}`, ...(untilPart ? [untilPart] : []), ...by].join(";")}`;

@@ -48,7 +48,7 @@ import {
   type UpdateMealPreview,
 } from "./lib-meal-writes.js";
 import { isChoreDone, parseOccurrenceId } from "./api/endpoints/chores.js";
-import { addDays } from "./utils/schedule.js";
+import { addDays, dateInZone, toLocalParts, zonedToEpoch } from "./utils/schedule.js";
 import { redactFeedUrl } from "./utils/redact.js";
 import { parseRrule, type MealRepeat, type OtherRepeat } from "./utils/meal-repeat.js";
 import type { CalendarEventResource, CategoryResource, ChoreResource, SourceCalendarResource } from "./api/types.js";
@@ -164,6 +164,14 @@ export interface EventDto {
   seriesId: string | null;
   /** True for an occurrence that was edited on its own: it is its own event now, deleted without a scope. */
   detached: boolean;
+  /**
+   * How the event repeats, read from Skylight's stored rule (the same on every occurrence), for a series
+   * made anywhere (the Skylight app, Google, this library): `{ every, interval, weekdays?, monthlyOn?, until }`
+   * with `weekdays` (Sunday-first) for weekly rules and `until` inclusive or null when open-ended;
+   * `{ every: "other" }` for a rule with parts the library does not model (a COUNT, several months, ...);
+   * null for a one-off or a detached occurrence.
+   */
+  repeat: MealRepeat | OtherRepeat | null;
   editable: boolean;
   source: "skylight" | "google" | "feed" | "other";
   /** Fingerprint of the fields shown here (and notes and the rule). Pass it back with `id` and the date to update or delete; a changed event is refused as "stale". */
@@ -502,10 +510,40 @@ function toEvent(event: CalendarEventResource, categories: Map<string, CategoryR
     recurring: a.recurring === true || a.recurring_config === true,
     seriesId: composite ? composite[1]! : null,
     detached: a.master_event_id != null && a.master_event_id !== "",
+    repeat: eventRepeat(a.rrule, a.recurring === true || a.recurring_config === true, a.starts_at, a.timezone, a.all_day === true),
     editable: a.editable !== false,
     source,
     version: eventVersion(event, categoryIds),
   };
+}
+
+/**
+ * An event's stored rule as parts. Skylight sends calendar rules as an array of one "RRULE:..." string.
+ * An event rule's UNTIL is an instant (e.g. the end of a UTC day), so `until` is turned into the last
+ * local date on which an occurrence could start: for a 4 PM Pacific series, UNTIL=20370314T235959Z
+ * reads as 2037-03-13, not the UTC date. Without the event's own zone, the UNTIL date is kept as is.
+ */
+function eventRepeat(rrule: unknown, recurring: boolean, startsAt: unknown, zone: unknown, allDay: boolean): MealRepeat | OtherRepeat | null {
+  const rules = Array.isArray(rrule) ? rrule : typeof rrule === "string" ? [rrule] : [];
+  if (rules.length === 0) return recurring ? { every: "other" } : null;
+  if (rules.length !== 1 || typeof rules[0] !== "string") return { every: "other" };
+  const parsed = parseRrule(rules[0]);
+  if (!parsed) return recurring ? { every: "other" } : null;
+  if (parsed.every === "other" || parsed.until === null) return parsed;
+  const stamp = /(?:^|;)UNTIL=(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z(?:;|$)/i.exec(rules[0]);
+  const startMs = typeof startsAt === "string" ? Date.parse(startsAt) : NaN;
+  if (!stamp || typeof zone !== "string" || !zone || Number.isNaN(startMs)) return parsed;
+  try {
+    const [, y, mo, d, h, mi, se] = stamp.map(Number) as number[];
+    const untilMs = Date.UTC(y!, mo! - 1, d!, h!, mi!, se!);
+    const local = toLocalParts(startMs, zone);
+    const time = allDay ? "00:00" : `${String(local.hour).padStart(2, "0")}:${String(local.minute).padStart(2, "0")}`;
+    let last = dateInZone(untilMs, zone);
+    if (zonedToEpoch(last, time, zone) > untilMs) last = addDays(last, -1);
+    return { ...parsed, until: last };
+  } catch {
+    return parsed;
+  }
 }
 
 function toSource(cal: SourceCalendarResource, labels: Map<string, string>, categories: CategoryResource[]): SourceDto {
