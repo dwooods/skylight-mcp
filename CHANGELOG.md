@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Verification
+- Feed add errors, captured from the Skylight web app 2026-12-11: an unresolvable host and a 404 page both return 422 "not a Calendar URL", and no calendar is created. `feed_rejected` covers both. There will be no separate `feed_unreachable` code, because Skylight gives the library nothing to tell them apart.
+
 ## [1.33.0] - 2026-12-11
 
 ### Added
