@@ -19,7 +19,7 @@ import { getClient } from "./api/client.js";
 import { getCalendarEvents, createCalendarEvent, deleteCalendarEvent, updateCalendarEvent } from "./api/endpoints/calendar.js";
 import { getCategories } from "./api/endpoints/categories.js";
 import { isoWithOffset } from "./api/endpoints/messages.js";
-import { readBackUntil } from "./api/endpoints/source-calendars.js";
+import { readBackUntil, type FeedAddressReason } from "./api/endpoints/source-calendars.js";
 import type { CalendarEventResource, CategoryResource, CreateCalendarEventRequest, SourceCalendarResource } from "./api/types.js";
 import { addDays, dateInZone, toLocalParts, zonedToEpoch } from "./utils/schedule.js";
 import { planSeries, SeriesError, type SeriesInput } from "./utils/series.js";
@@ -64,15 +64,26 @@ export interface SkylightWriteError extends Error {
   feedId?: string;
   /** The ids that were not accepted, for `unknown_profile`, `unknown_label` and `label_not_assignable`. */
   ids?: string[];
+  /**
+   * For `invalid_feed_address` only (since 1.33.0): why, as a stable name to map to your own words.
+   * `not_text`, `empty`, `spaces`, `scheme`, `pasted_twice`, `not_a_url`, `credentials` (user:pass@ in the link)
+   * or `local_address` (a host Skylight's servers cannot reach). Never contains any part of the address.
+   */
+  addressReason?: FeedAddressReason | "not_text";
 }
 
-export function writeError(code: WriteErrorCode, message: string, extra: { status?: number; eventId?: string; ids?: string[] } = {}): SkylightWriteError {
+export function writeError(
+  code: WriteErrorCode,
+  message: string,
+  extra: { status?: number; eventId?: string; ids?: string[]; addressReason?: FeedAddressReason | "not_text" } = {}
+): SkylightWriteError {
   const e = new Error(message) as SkylightWriteError;
   e.name = "SkylightWriteError";
   e.code = code;
   if (extra.status !== undefined) e.status = extra.status;
   if (extra.eventId !== undefined) e.eventId = extra.eventId;
   if (extra.ids !== undefined) e.ids = extra.ids;
+  if (extra.addressReason !== undefined) e.addressReason = extra.addressReason;
   return e;
 }
 

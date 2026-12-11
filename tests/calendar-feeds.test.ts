@@ -43,6 +43,44 @@ describe("checkFeedUrl", () => {
   });
 });
 
+describe("checkFeedUrl: addresses Skylight could never use (1.33.0)", () => {
+  it("refuses a user name or password in the link, without repeating it", () => {
+    for (const u of ["https://user:hunter2@cal.example.com/a.ics", "webcal://hunter2@cal.example.com/a.ics", "https://:hunter2@cal.example.com/a.ics"]) {
+      const r = checkFeedUrl(u);
+      expect(r, u).toMatchObject({ ok: false, code: "credentials" });
+      expect(JSON.stringify(r)).not.toContain("hunter2");
+    }
+  });
+
+  it("refuses hosts only a home or office network can reach", () => {
+    for (const u of [
+      "https://localhost/a.ics", "https://LOCALHOST./a.ics", "https://calendar/a.ics", "webcal://nas.local/a.ics", "https://x.internal/a", "https://x.lan/a",
+      "https://router.home.arpa/a", "https://app.localhost/a", "http://127.0.0.1/a", "http://127.1/a", "http://2130706433/a", "http://10.0.0.5/a",
+      "http://172.16.0.1/a", "http://172.31.255.255/a", "http://192.168.1.20:8080/a", "http://169.254.1.1/a", "http://100.64.0.1/a", "http://0.0.0.0/a",
+      "http://[::1]/a", "http://[::]/a", "http://[fd00::1]/a", "http://[fe80::1]/a", "http://[::ffff:192.168.0.1]/a", "http://[::ffff:127.0.0.1]/a",
+    ]) {
+      expect(checkFeedUrl(u), u).toMatchObject({ ok: false, code: "local_address" });
+    }
+  });
+
+  it("still accepts public hosts and public IPs, including the edges of the private ranges", () => {
+    for (const u of [
+      "https://cal.example.com/a.ics", "webcal://p1-caldav.example.com/x", "http://172.15.0.1/a", "http://172.32.0.1/a", "http://8.8.8.8/a",
+      "http://100.128.0.1/a", "http://[2001:db8::1]/a", "http://[::ffff:8.8.8.8]/a", "https://localhost.example.com/a", "https://cal.example.com:8443/a",
+    ]) {
+      expect(checkFeedUrl(u), u).toMatchObject({ ok: true });
+    }
+  });
+
+  it("gives a stable code for each earlier refusal too", () => {
+    expect(checkFeedUrl("")).toMatchObject({ code: "empty" });
+    expect(checkFeedUrl("https://a b.example.com")).toMatchObject({ code: "spaces" });
+    expect(checkFeedUrl("ftp://x.example.com/a")).toMatchObject({ code: "scheme" });
+    expect(checkFeedUrl(FEED + FEED)).toMatchObject({ code: "pasted_twice" });
+    expect(checkFeedUrl("https://")).toMatchObject({ code: "not_a_url" });
+  });
+});
+
 describe("addCalendarFeed", () => {
   it("posts only sync_url to the pinned host and returns just the name and host", async () => {
     const calls: Array<{ url: string; method: string; body?: string; auth?: string }> = [];

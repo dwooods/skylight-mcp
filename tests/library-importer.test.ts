@@ -1743,7 +1743,8 @@ describe("library meal repeats with Skylight's full options (2026-11-20)", { tim
 // 2026-12-04: subscribed feeds on the library root. The address is a secret: every test below checks that
 // no return value, thrown error or log line carries it, and that it reaches only the body of Skylight's add call.
 describe("library calendar feeds (2026-12-04)", { timeout: 30_000 }, () => {
-  const ADDR = "https://user:hunter2@feeds.example.com/published/2/SECRETTOKEN123?token=abc";
+  // No user:pass@ here: an address with credentials is refused before anything is sent (1.33.0, see F4b).
+  const ADDR = "https://feeds.example.com/published/2/SECRETTOKEN123?token=abc&auth=hunter2";
   const SECRET_PARTS = ["SECRETTOKEN123", "hunter2", "token=abc", "published/2"];
   const cats = [
     { id: "11", type: "category", attributes: { label: "Alex", color: "#fff", linked_to_profile: true } },
@@ -1758,7 +1759,7 @@ describe("library calendar feeds (2026-12-04)", { timeout: 30_000 }, () => {
   const echo = { data: { id: "77", type: "webcal_account", attributes: { sync_url: ADDR, name: "League" } } };
   const fx = (sources: unknown, extra: Record<string, unknown> = {}) =>
     fixtures({ "/categories": { data: cats }, "/source_calendars": sources, "POST /webcal_accounts": echo, "PUT /source_calendar_categorizations": { data: feed(["95", "11"]) }, "DELETE /source_calendars/3": { success: true }, ...extra });
-  const tryCall = (expr: string) => `try { return { ok: true, value: await ${expr} }; } catch (e) { return { ok: false, name: e.name, code: e.code, status: e.status, eventId: e.eventId, feedId: e.feedId, message: String(e.message), keys: Object.keys(e) }; }`;
+  const tryCall = (expr: string) => `try { return { ok: true, value: await ${expr} }; } catch (e) { return { ok: false, name: e.name, code: e.code, status: e.status, eventId: e.eventId, feedId: e.feedId, addressReason: e.addressReason, message: String(e.message), keys: Object.keys(e) }; }`;
   const writes = (calls: Call[]) => calls.filter((c) => c.method && c.method !== "GET");
   /** The secret is nowhere the importer can see: return value, thrown error, stderr, stdout. */
   const noSecret = (r: { out: unknown; stderr: string }) => {
@@ -1826,7 +1827,7 @@ describe("library calendar feeds (2026-12-04)", { timeout: 30_000 }, () => {
     expect(reverse.out).toMatchObject({ ok: true, value: { status: "already_synced", id: "3" } });
     expect(writes(reverse.calls)).toEqual([]);
     // Only the scheme and the host's case are ignored: a different path, query or credentials is another feed.
-    for (const near of [ADDR.replace("SECRETTOKEN123", "SECRETTOKEN124"), ADDR.replace("token=abc", "token=ABC"), ADDR.replace("hunter2", "hunter3")]) {
+    for (const near of [ADDR.replace("SECRETTOKEN123", "SECRETTOKEN124"), ADDR.replace("token=abc", "token=ABC"), ADDR.replace("hunter2", "Hunter2")]) {
       const r = runImporter(`${make}\n${tryCall(`sky.calendar.previewAddFeed(${JSON.stringify(near)})`)}`, fx(list(feed(["95"]))));
       expect(r.out, near).toMatchObject({ ok: true, value: { alreadySynced: false } });
     }
@@ -1851,6 +1852,40 @@ describe("library calendar feeds (2026-12-04)", { timeout: 30_000 }, () => {
         noSecret(r);
       }
     }
+  });
+
+  it("F4b. each refused address carries a stable addressReason, from preview AND commit, with nothing read or written and no part of the address", () => {
+    const cases: Array<[unknown, string]> = [
+      [42, "not_text"],
+      ["   ", "empty"],
+      ["https://feeds.example.com/SECRETTOKEN123 extra", "spaces"],
+      ["feeds.example.com/SECRETTOKEN123", "scheme"],
+      ["ftp://feeds.example.com/SECRETTOKEN123", "scheme"],
+      ["https://feeds.example.com/SECRETTOKEN123https://feeds.example.com/SECRETTOKEN123", "pasted_twice"],
+      ["https://:/SECRETTOKEN123", "not_a_url"],
+      ["https://user:hunter2@feeds.example.com/published/2/SECRETTOKEN123", "credentials"],
+      ["webcal://hunter2@feeds.example.com/published/2/SECRETTOKEN123", "credentials"],
+      ["https://localhost/published/2/SECRETTOKEN123", "local_address"],
+      ["https://192.168.1.20:8080/published/2/SECRETTOKEN123", "local_address"],
+      ["webcal://nas.local/published/2/SECRETTOKEN123", "local_address"],
+      ["https://calendar/published/2/SECRETTOKEN123", "local_address"],
+      ["https://[::1]/published/2/SECRETTOKEN123", "local_address"],
+    ];
+    for (const fn of ["previewAddFeed", "addFeed"]) {
+      for (const [address, reason] of cases) {
+        const r = runImporter(`${make}\n${tryCall(`sky.calendar.${fn}(${JSON.stringify(address)})`)}`, fx(list(gmail)));
+        expect(r.out, `${fn}(${String(address)})`).toMatchObject({ ok: false, name: "SkylightWriteError", code: "invalid_feed_address", addressReason: reason });
+        // Refused before any request at all: not even a read.
+        expect(r.calls, `${fn}(${String(address)})`).toEqual([]);
+        noSecret(r);
+      }
+    }
+    // A valid public address has no addressReason to give, and an unrelated error does not carry one.
+    const ok = runImporter(`${make}\n${tryCall(`sky.calendar.previewAddFeed(${JSON.stringify(ADDR)})`)}`, fx(list(gmail)));
+    expect(ok.out).toMatchObject({ ok: true });
+    const other = runImporter(`${make}\n${tryCall(`sky.calendar.previewAddFeed(${JSON.stringify(ADDR)}, { people: ["Nobody"] })`)}`, fx(list(gmail)));
+    expect(other.out).toMatchObject({ ok: false, code: "unknown_profile" });
+    expect((other.out as { keys: string[] }).keys).not.toContain("addressReason");
   });
 
   it("F5. Skylight's answers are mapped in the library's own words: rejected, already synced, unknown outcome, lost answer that landed", () => {
