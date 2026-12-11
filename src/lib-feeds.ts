@@ -226,10 +226,10 @@ const ADD_KEYS = new Set(["people"]);
 /** The one check behind previewAddFeed and addFeed. It only reads; nothing is sent to Skylight's add call. */
 export function planAddFeed(address: unknown, options: unknown, labelsAsIs: boolean): Promise<AddPlan> {
   return asRead(async () => {
-    if (typeof address !== "string") throw writeError("invalid_feed_address", "The address must be text.");
+    if (typeof address !== "string") throw writeError("invalid_feed_address", "The address must be text.", { addressReason: "not_text" });
     const check = checkFeedUrl(address);
     // checkFeedUrl's reasons are fixed sentences: none of them repeats the address.
-    if (!check.ok) throw writeError("invalid_feed_address", check.reason);
+    if (!check.ok) throw writeError("invalid_feed_address", check.reason, { addressReason: check.code });
     if (options !== undefined && (options === null || typeof options !== "object" || Array.isArray(options))) {
       throw writeError("bad_input", "The second argument must be { people }.");
     }
@@ -241,10 +241,10 @@ export function planAddFeed(address: unknown, options: unknown, labelsAsIs: bool
     // Skylight matches an existing feed on the exact text only, so the library matches every scheme form itself
     // (David, 2026-12-04): a webcal:// link whose https:// form is synced is the same feed, not a new one.
     const key = sameFeedKey(check.url);
-    if (key === null) throw writeError("invalid_feed_address", "That is not a valid web address.");
+    if (key === null) throw writeError("invalid_feed_address", "That is not a valid web address.", { addressReason: "not_a_url" });
     const existing = cals.find((c) => sameFeed(c, key)) ?? null;
     const host = feedHost(check.url);
-    if (!host) throw writeError("invalid_feed_address", "That is not a valid web address.");
+    if (!host) throw writeError("invalid_feed_address", "That is not a valid web address.", { addressReason: "not_a_url" });
     return {
       preview: {
         action: "addFeed",

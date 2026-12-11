@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.33.0] - 2026-12-11
+
+### Added
+- Library: `invalid_feed_address` errors from `calendar.previewAddFeed` / `addFeed` now carry `addressReason`, a stable name for why the address was refused, so an app can show its own wording (asked for by Mantel, relayed by David, 2026-12-11): `not_text`, `empty`, `spaces`, `scheme`, `pasted_twice`, `not_a_url`, `credentials`, `local_address`. Additive: the code and messages are unchanged for the reasons that existed. The type is exported as `FeedAddressReason`. Never contains any part of the address.
+
+### Changed
+- Feed addresses with a user name or password before the host (`https://user:pass@host/...`) are now refused before anything is sent (`addressReason: "credentials"`), in the library and in `skylight-mcp calendars add`. Skylight stores the link as given and echoes it in its responses, and whether its fetcher uses such credentials is unverified. A feed already synced with credentials still lists and can still be removed or relinked.
+- Feed addresses whose host only a home or office network can reach are refused before anything is sent (`addressReason: "local_address"`): localhost, a one-word host, `.local`, `.internal`, `.lan`, `.home.arpa`, and private, loopback, link-local or CGNAT IPv4 and IPv6 addresses (IPv4-mapped included). Skylight fetches feeds from its own servers, so these can never sync. Public IPs and ports are still allowed.
+
 ### Verification
 - 1.32.0 multi-day weekly series on a Google-synced calendar, run live 2026-12-07 through Mantel's wall (reported by David): Mon/Tue/Wed 10:30 to 11:30 AM from 2027-03-01 until 2027-05-01, one profile. The preview's `last` was 2027-04-28, the create was confirmed, `EventDto.repeat` read back as weekly MO,TU,WE until 2027-04-28, and delete scope `all` removed every occurrence. Still not run live on Google: update scopes, delete `one` and `future`, `count`, and an interval above 1 with several days.
 

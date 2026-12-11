@@ -20,29 +20,77 @@ export class FeedAddressError extends Error {
   }
 }
 
-export type FeedCheck = { ok: true; url: string; host: string } | { ok: false; reason: string };
+/**
+ * Why an address was refused before anything was sent. Stable names an importer can map to its own words;
+ * the matching `reason` sentence never repeats the address.
+ * - `empty`: nothing entered. `spaces`: whitespace inside the link. `scheme`: not https, http, webcal or webcals
+ *   (a missing scheme too). `pasted_twice`: two links joined into one. `not_a_url`: does not parse, or no host.
+ * - `credentials`: a user name or password before the host (`https://user:pass@host/...`). Refused: Skylight
+ *   stores the link as given and echoes it in its own responses, and whether its fetcher uses such credentials
+ *   at all is unverified.
+ * - `local_address`: a host only a home or office network can reach (localhost, a one-word name, .local,
+ *   .internal, .lan, .home.arpa, or a private, loopback or link-local IP). Skylight fetches the feed from its
+ *   own servers, so such a link can never sync.
+ */
+export type FeedAddressReason = "empty" | "spaces" | "scheme" | "pasted_twice" | "not_a_url" | "credentials" | "local_address";
 
-/** Check an address before anything is sent: a web or webcal address, nothing else. */
+export type FeedCheck = { ok: true; url: string; host: string } | { ok: false; code: FeedAddressReason; reason: string };
+
+const LOCAL_SUFFIXES = [".localhost", ".local", ".internal", ".lan", ".home.arpa"];
+
+function privateV4(a: number, b: number): boolean {
+  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+}
+
+/** True for a hostname (as `URL` normalises it) that Skylight's servers could not reach. */
+export function isLocalHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  if (host.startsWith("[")) {
+    const v6 = host.slice(1, -1);
+    if (v6 === "::" || v6 === "::1") return true;
+    if (/^f[cd]/.test(v6) || /^fe[89ab]/.test(v6)) return true;
+    // IPv4-mapped (URL writes ::ffff:127.0.0.1 as ::ffff:7f00:1).
+    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(v6);
+    if (mapped) {
+      const hi = parseInt(mapped[1]!, 16);
+      return privateV4(hi >> 8, hi & 0xff);
+    }
+    return false;
+  }
+  const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host);
+  if (v4) return privateV4(Number(v4[1]), Number(v4[2]));
+  if (host === "localhost" || !host.includes(".")) return true;
+  return LOCAL_SUFFIXES.some((s) => host.endsWith(s));
+}
+
+/** Check an address before anything is sent: a public web or webcal address, nothing else. */
 export function checkFeedUrl(input: string): FeedCheck {
   const url = input.trim();
-  if (!url) return { ok: false, reason: "No address entered." };
-  if (/\s/.test(url)) return { ok: false, reason: "The address contains spaces. Paste only the link." };
+  if (!url) return { ok: false, code: "empty", reason: "No address entered." };
+  if (/\s/.test(url)) return { ok: false, code: "spaces", reason: "The address contains spaces. Paste only the link." };
   const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(url);
   if (!scheme || !FEED_SCHEMES.has(`${scheme[1]!.toLowerCase()}:`)) {
-    return { ok: false, reason: "The address must start with https://, http://, webcal:// or webcals://." };
+    return { ok: false, code: "scheme", reason: "The address must start with https://, http://, webcal:// or webcals://." };
   }
   // Pasting twice (nothing is shown while pasting) joins two addresses into one string.
   if ((url.match(/(?:https?|webcals?):\/\//gi) ?? []).length > 1) {
-    return { ok: false, reason: "That looks like more than one address pasted together. Paste the link once." };
+    return { ok: false, code: "pasted_twice", reason: "That looks like more than one address pasted together. Paste the link once." };
   }
+  let parsed: URL;
   try {
     // URL() does not parse webcal: the same way everywhere, so parse as https.
-    const host = new URL(url.replace(/^[a-z]+:/i, "https:")).hostname;
-    if (!host) return { ok: false, reason: "That is not a valid web address." };
-    return { ok: true, url, host };
+    parsed = new URL(url.replace(/^[a-z]+:/i, "https:"));
   } catch {
-    return { ok: false, reason: "That is not a valid web address." };
+    return { ok: false, code: "not_a_url", reason: "That is not a valid web address." };
   }
+  if (!parsed.hostname) return { ok: false, code: "not_a_url", reason: "That is not a valid web address." };
+  if (parsed.username || parsed.password) {
+    return { ok: false, code: "credentials", reason: "The address has a user name or password in it. Use the calendar's subscription or public link instead." };
+  }
+  if (isLocalHost(parsed.hostname)) {
+    return { ok: false, code: "local_address", reason: "That address only works on a home or office network. Skylight fetches calendars from the internet, so use the calendar's public or subscription link." };
+  }
+  return { ok: true, url, host: parsed.hostname };
 }
 
 export type AddFeedResult =

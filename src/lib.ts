@@ -90,6 +90,7 @@ import {
 } from "./lib-feeds.js";
 
 export type { AddFeedOptions, AddFeedPreview, AddFeedResult, FeedDto, RemoveFeedPreview, SetFeedPeoplePreview } from "./lib-feeds.js";
+export type { FeedAddressReason } from "./api/endpoints/source-calendars.js";
 export type {
   CreateEventInput,
   CreatePreview,
@@ -309,7 +310,7 @@ export interface Skylight {
     /**
      * Check a subscribed calendar address (a school, team or holiday calendar link) and the people it is for.
      * Reads only: the address is sent nowhere. Refused with `invalid_feed_address` (the message says why, and
-     * never repeats the address) or `unknown_profile`. Returns the address's scheme and host only, and the feed already synced (`existing`) when there is one.
+     * never repeats the address; `addressReason` names why, since 1.33.0) or `unknown_profile`. Returns the address's scheme and host only, and the feed already synced (`existing`) when there is one.
      */
     previewAddFeed(address: string, options?: AddFeedOptions): Promise<AddFeedPreview>;
     /**
