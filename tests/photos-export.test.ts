@@ -5,7 +5,7 @@ import path from "node:path";
 import { SkylightClient } from "../src/api/client.js";
 import { runWithContext } from "../src/context.js";
 import { fetchFeedPage, parseFeedPage, type FeedPage } from "../src/api/endpoints/photo-feed.js";
-import { baseName, downloadAsset, galleryHtml, runPhotosCommand, type DownloadResult } from "../src/photos-cli.js";
+import { baseName, downloadAsset, expandHome, galleryHtml, runPhotosCommand, type DownloadResult } from "../src/photos-cli.js";
 
 const SIGNED = "https://media.example.com/photos/750743644.jpg?X-Amz-Signature=SIGNEDSECRET123&X-Amz-Expires=3600";
 const TOKEN = "test-access-PHOTOS";
@@ -238,6 +238,16 @@ describe("photos export", () => {
     expect(await runPhotosCommand(["export", "https://x.example.com/secret"], d)).toBe(2);
     expect(out.join("\n")).not.toContain("x.example.com");
     expect(d.fetchPage).not.toHaveBeenCalled();
+  });
+});
+
+describe("expandHome", () => {
+  it("expands ~, ~/ and ~\\ (Windows shells pass ~ through literally)", () => {
+    expect(expandHome("~", "/h")).toBe("/h");
+    expect(expandHome("~/a/b", "/h")).toBe(path.join("/h", "a/b"));
+    expect(expandHome("~\\Pictures", "/h")).toBe(path.join("/h", "Pictures"));
+    expect(expandHome("/abs/x", "/h")).toBe("/abs/x");
+    expect(expandHome("~other/x", "/h")).toBe("~other/x");
   });
 });
 

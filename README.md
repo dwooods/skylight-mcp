@@ -217,6 +217,11 @@ fixed in 1.8.0), the live test suite, and `worker:setup`.
   `$env:SKYLIGHT_FRAME_ID="your_frame_id"; $env:SKYLIGHT_TIMEZONE="America/New_York"`.
 - In Windows Terminal you can hold Ctrl and click the sign-in URL. In the history
   search, right-click the result dated today and choose Copy link address.
+- `photos export` saves to `C:\Users\<you>\Pictures\skylight-export` by default. If
+  OneDrive backs up your Pictures folder, File Explorer's Pictures is
+  `C:\Users\<you>\OneDrive\Pictures`, so point it there:
+  `--out "$env:USERPROFILE\OneDrive\Pictures\skylight-export"`. The command prints the
+  folder it uses. Not yet run on Windows.
 - The sign-in is stored **unencrypted** in `%APPDATA%\skylight-mcp\credential.json`.
   There is no Keychain equivalent wired in, and Windows ignores Unix `0600`
   permissions. Only your Windows user profile protects it.

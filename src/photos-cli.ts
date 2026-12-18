@@ -286,8 +286,14 @@ export async function exportPhotos(outDir: string, deps: Pick<PhotosDeps, "out" 
   return summary;
 }
 
-function expandHome(p: string): string {
-  return p === "~" ? homedir() : p.startsWith("~/") ? path.join(homedir(), p.slice(2)) : p;
+/**
+ * `~` is expanded here because Windows shells (cmd, and PowerShell for programs it runs) pass it
+ * through literally. Both `~/` and `~\` are accepted. `~user` forms are left alone.
+ */
+export function expandHome(p: string, home: string = homedir()): string {
+  if (p === "~") return home;
+  if (p.startsWith("~/") || p.startsWith("~\\")) return path.join(home, p.slice(2));
+  return p;
 }
 
 export async function runPhotosCommand(args: readonly string[], overrides: Partial<PhotosDeps> = {}): Promise<number> {
