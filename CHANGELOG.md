@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `skylight-mcp photos export [--out <folder>]`: download every photo and video in the household's Skylight feed (Plus) to a folder (default `~/Pictures/skylight-export`), with `manifest.json` and an `index.html` gallery. Read-only. Re-running skips files already there (matched by item id) and resumes an interrupted run; each download is written to a temporary name and renamed when complete. CLI only, by decision on 2026-12-18: photos stay out of the MCP tools (#66), the hosted Worker and the library entry. The bearer token goes only to the Skylight API host; asset downloads carry no credentials, and signed links are never printed or saved. Skylight serves display copies (about 1200x1600), not originals. Request and response shape captured from the web app 2026-12-18. Not yet run live through this command.
+
 ### Verification
 - Feed add errors, captured from the Skylight web app 2026-12-11: an unresolvable host and a 404 page both return 422 "not a Calendar URL", and no calendar is created. `feed_rejected` covers both. There will be no separate `feed_unreachable` code, because Skylight gives the library nothing to tell them apart.
 - Feed sync status, captured from the web app 2026-12-11: `source_calendars` has no status, last-sync or error field, so `calendar.sources()` won't gain one.

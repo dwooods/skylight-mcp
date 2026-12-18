@@ -48,6 +48,19 @@ secrets and never commit them:
    **push protection** (Settings → Code security). Both are on by default
    for public repos.
 
+## Photo export (CLI)
+
+`skylight-mcp photos export` reads the photo feed through the same pinned-host client as every
+other call, then downloads each item from the signed link Skylight returns. Those downloads go
+out with no Authorization header and no cookies (the link is the permission), and only over
+https. The links are CloudFront canned-policy signatures: one exact file each, about a week's
+validity, no listing. They are treated as secrets while valid: they are never printed, logged, or
+written to `manifest.json` or `index.html`, and an error that contains a link has it replaced
+before it is shown. File names are built from Skylight's numeric id and a date, never from
+server text. The gallery page carries a Content-Security-Policy that allows no scripts and no
+remote loads, and captions are HTML-escaped. It is not an MCP tool, not on the hosted Worker and
+not in the library entry.
+
 ## Library entry (experimental)
 
 The package root (`dist/lib.js`) is the only importable module; `exports` lists nothing else. What an importer can rely on, each checked by `tests/library-importer.test.ts` against the packed package:

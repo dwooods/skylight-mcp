@@ -34,6 +34,24 @@ async function main() {
     return;
   }
 
+  // `skylight-mcp photos export`: CLI-only, read-only. Photos are not an MCP tool (#66).
+  if (process.argv[2] === "photos") {
+    const { setQuietRequestLog } = await import("./api/client.js");
+    setQuietRequestLog(true);
+    const { applyConfigFile, ConfigFileError } = await import("./config-file.js");
+    try {
+      await applyConfigFile();
+    } catch (error) {
+      if (!(error instanceof ConfigFileError)) throw error;
+      console.error(error.message);
+      process.exitCode = 1;
+      return;
+    }
+    const { runPhotosCommand } = await import("./photos-cli.js");
+    process.exitCode = await runPhotosCommand(process.argv.slice(3));
+    return;
+  }
+
   if (process.argv[2] === "doctor") {
     const { setQuietRequestLog } = await import("./api/client.js");
     setQuietRequestLog(true);
