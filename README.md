@@ -147,6 +147,21 @@ To stop syncing one, ask your assistant to remove it (`delete_source_calendar`, 
 previews first), or remove it in the Skylight app. Google, Outlook, iCloud and Cozi
 accounts are connected in the Skylight app, not here.
 
+### Export your photos
+
+```
+npx -y @davidwoods/skylight-mcp photos export
+```
+
+Downloads every photo and video in your Skylight feed (Plus) to `~/Pictures/skylight-export`
+(choose another folder with `--out <folder>`): the files in `files/`, a `manifest.json` (id,
+date, caption, file name), and an `index.html` gallery you can open in a browser. Read-only on
+Skylight. Run it again to pick up new items: files already there are skipped, and an interrupted
+run resumes. Skylight keeps display copies (about 1200x1600), not your camera originals.
+This is a command and deliberately not an MCP tool. The download links Skylight hands out are
+signed and are never printed or saved; the Skylight sign-in is sent only to Skylight's API host,
+never to the photo storage host.
+
 ### Manual setup (without `init`)
 
 If you would rather not use `init`, or it fails, set the two values yourself
@@ -457,7 +472,7 @@ last captured are recorded in the repository's build log.
 | Lists | Read lists and items; create, update, delete lists and items | All, delete included | Inherited |
 | Family and devices | Profiles with IDs, avatars, colours, household info, devices | Yes | Profiles live-tested; the rest inherited |
 | Rewards (Plus) | Read points (by profile) and rewards; create, update, redeem, unredeem, delete | All, delete included | Points read, create and delete live-tested; the rest inherited |
-| Photos (Plus) | List albums | No | Inherited |
+| Photos (Plus) | List albums. Export all photos and videos to a folder with the `photos export` command (not an MCP tool) | No | Albums inherited; export not yet run live |
 
 ### Not supported
 
@@ -469,7 +484,7 @@ Nothing here is hidden behind a flag. It is either unavailable from Skylight or 
 - **Chores**: completing a one-off (non-recurring) chore, Skip, daily or monthly routine schedules (only the weekly format has been captured), and editing a recurring chore's date, time, assignee or stars. Un-completing a routine cannot reduce its `longest_streak`. Whether "this and future" from a later day keeps the earlier days has not been checked (the capture started from the first day).
 - **Profiles**: creating or editing them. Read-only.
 - **Settings, account, notifications, sleep schedule, device navigation**: none of these are exposed.
-- **Photos**: uploads and anything beyond listing albums.
+- **Photos**: uploads, captions, album management, and any photo MCP tool beyond listing albums (photos are out of scope for the tools, #66). Exporting is a CLI command, `skylight-mcp photos export`, which saves Skylight's display copies, not originals.
 - **Accounts with more than one frame**: the server is pinned to one frame ID.
 - **Calendar feeds**: adding one is a CLI command, `skylight-mcp calendars add` (or, for an app that imports the library, `calendar.addFeed`), and deliberately not an MCP tool, because the feed address is a secret and a tool argument would put it in the chat transcript. You paste it into a hidden prompt; only the calendar's name and host are printed. A link with a user name or password in it, or one that only works on a home or office network (localhost, a private IP, `.local`), is refused before anything is sent (since 1.33.0): Skylight fetches feeds from its own servers. Linking a feed to a label (profiles can be linked), changing which calendar new events are saved to, and adding Google, Outlook, iCloud or Cozi accounts (browser sign-in in the Skylight app) are not supported.
 - **Credentials**: sign-in, sign-out and token access are CLI commands (`skylight-mcp auth ...`) and are deliberately not MCP tools.
@@ -747,7 +762,7 @@ All calls go to `https://app.ourskylight.com/api` (pinned in code). `{f}` is the
 | Task box | `GET /frames/{f}/task_box/items` (live), `POST /frames/{f}/task_box/items`, `DELETE /frames/{f}/task_box/items/{id}` (live) |
 | Lists | `GET/POST /lists`, `GET/PUT/DELETE /lists/{id}`, `POST /lists/{id}/list_items`, `PUT/DELETE /lists/{id}/list_items/{itemId}` |
 | Rewards | `GET/POST /rewards`, `PATCH/DELETE /rewards/{id}`, `POST /rewards/{id}/redeem`, `POST /rewards/{id}/unredeem`, `GET /reward_points` |
-| Photos | `GET /frames/{f}/albums` (local only) |
+| Photos | `GET /frames/{f}/albums` (local only), `GET /frames/{f}/messages?page_token=` (the photo feed, cursor-paged from `__START__`; `photos export` CLI only) |
 
 The planning tools make no calls of their own; they combine the calendar, chore, meal and list calls above.
 
