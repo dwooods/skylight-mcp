@@ -7,8 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.34.0] - 2026-12-18
+
 ### Added
-- `skylight-mcp photos export [--out <folder>]` (`~\` also accepted on Windows): download every photo and video in the household's Skylight feed (Plus) to a folder (default `~/Pictures/skylight-export`), with `manifest.json` and an `index.html` gallery. Read-only. Re-running skips files already there (matched by item id) and resumes an interrupted run; each download is written to a temporary name and renamed when complete. CLI only, by decision on 2026-12-18: photos stay out of the MCP tools (#66), the hosted Worker and the library entry. The bearer token goes only to the Skylight API host; asset downloads carry no credentials, and signed links are never printed or saved. Skylight serves display copies (about 1200x1600), not originals. Request and response shape captured from the web app 2026-12-18. Not yet run live through this command.
+- `skylight-mcp photos export [--out <folder>]` (`~\` also accepted on Windows): download every photo and video in the household's Skylight feed (Plus) to a folder (default `~/Pictures/skylight-export`), with `manifest.json` and an `index.html` gallery. Read-only. Re-running skips files already there (matched by item id) and resumes an interrupted run; each download is written to a temporary name and renamed when complete. CLI only, by decision on 2026-12-18: photos stay out of the MCP tools (#66), the hosted Worker and the library entry. The bearer token goes only to the Skylight API host; asset downloads carry no credentials, and signed links are never printed or saved. Skylight serves display copies (about 1200x1600), not originals. Request and response shape captured from the web app 2026-12-18. Run live on 2026-12-18 from main: 23 pages, 684 items (679 photos, 5 videos) matched against an earlier export, 0 failed, no links in the manifest or gallery. Not yet run on Windows, and a fresh download of a new item has not been exercised live.
 
 ### Verification
 - Feed add errors, captured from the Skylight web app 2026-12-11: an unresolvable host and a 404 page both return 422 "not a Calendar URL", and no calendar is created. `feed_rejected` covers both. There will be no separate `feed_unreachable` code, because Skylight gives the library nothing to tell them apart.
