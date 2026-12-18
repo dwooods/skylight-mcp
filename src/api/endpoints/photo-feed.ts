@@ -9,7 +9,8 @@ import { getClient } from "../client.js";
  *
  * The frame's own feed (`/hq/messages`) needs a device-scoped token and answers 403 to a user
  * sign-in, so this is the user-scoped route the web app uses. It is cursor-paged: the first page
- * is `page_token=__START__`, and each page names the next one until there is none.
+ * is `page_token=__START__`, and each page names the next one until there is none. Shape captured
+ * from the web app's Photos page on 2026-12-18 (`message_status` records, about 30 a page).
  *
  * Each item carries a signed download link. Those links are secrets for as long as they are
  * valid: they are parsed out here and never logged, printed or written to disk.
@@ -51,9 +52,9 @@ function str(value: unknown): string {
 const VIDEO_EXT = /\.(mp4|mov|m4v|webm)$/i;
 
 function kindOf(attributes: Json, assetUrl: string): FeedItemKind {
-  const declared = `${str(attributes.media_type)} ${str(attributes.content_type)} ${str(attributes.kind)}`.toLowerCase();
-  if (declared.includes("video")) return "video";
-  if (attributes.video === true || attributes.is_video === true) return "video";
+  // Captured 2026-12-18: `asset_type` is "photo" on photos. "video" is assumed for videos (not
+  // captured); the file extension is the fallback.
+  if (str(attributes.asset_type).toLowerCase().includes("video")) return "video";
   try {
     if (VIDEO_EXT.test(new URL(assetUrl).pathname)) return "video";
   } catch {
@@ -62,38 +63,22 @@ function kindOf(attributes: Json, assetUrl: string): FeedItemKind {
   return "photo";
 }
 
-const ASSET_KEYS = ["asset_url", "original_url", "url", "download_url", "file_url"] as const;
-
+/** `asset_url` is the full display copy; `thumbnail_url` (330x330) is ignored. */
 function assetUrlOf(attributes: Json): string {
-  for (const key of ASSET_KEYS) {
-    const value = attributes[key];
-    if (typeof value === "string" && value.startsWith("https://")) return value;
-  }
-  return "";
+  const value = attributes.asset_url;
+  return typeof value === "string" && value.startsWith("https://") ? value : "";
 }
 
 /**
- * Next-page cursor. Skylight's JSON:API responses carry it in `meta` or `links`; accept the
- * cursor itself or a link whose query holds `page_token`. Anything else is treated as the end.
+ * Next-page cursor, captured 2026-12-18: `meta.has_next` and `meta.next_page_token` (digits).
+ * `meta.next_sync_token` is for polling new items, not paging, and is ignored. A missing or
+ * non-numeric token, or `has_next: false`, ends the export.
  */
 function nextTokenOf(body: Json): string | null {
   const meta = asObject(body.meta) ?? {};
-  const links = asObject(body.links) ?? {};
-  for (const candidate of [meta.next_page_token, meta.page_token_next, meta.next, links.next]) {
-    const value = str(candidate);
-    if (!value) continue;
-    if (value.includes("page_token=")) {
-      try {
-        const token = new URL(value, "https://app.ourskylight.com").searchParams.get("page_token");
-        if (token) return token;
-      } catch {
-        continue;
-      }
-      continue;
-    }
-    return value;
-  }
-  return null;
+  if (meta.has_next === false) return null;
+  const token = str(meta.next_page_token);
+  return /^\d{1,30}$/.test(token) ? token : null;
 }
 
 /** Parse one page of the feed. Pure, so the shape can be tested without the network. */
@@ -113,6 +98,8 @@ export function parseFeedPage(raw: unknown): FeedPage {
       skipped++;
       continue;
     }
+    // A deleted item can still be listed with `destroyed_at` set.
+    if (attributes.destroyed_at) continue;
     items.push({
       id,
       kind: kindOf(attributes, assetUrl),

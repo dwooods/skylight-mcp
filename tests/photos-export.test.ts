@@ -12,9 +12,20 @@ const TOKEN = "test-access-PHOTOS";
 
 afterEach(() => vi.unstubAllGlobals());
 
+// Shape captured from the web app 2026-12-18 (values replaced).
 function item(id: string, over: Record<string, unknown> = {}) {
-  return { id, type: "message", attributes: { created_at: "2024-08-15T10:00:00.000Z", caption: "", asset_url: `${SIGNED}&i=${id}`, ...over } };
+  return {
+    id, type: "message_status",
+    attributes: {
+      id: Number(id), status: "downloaded", asset_type: "photo", created_at: "2024-08-15T10:00:00.000Z",
+      updated_at: "2024-08-15T10:00:05.000Z", destroyed_at: null, sender_id: 1,
+      thumbnail_url: `https://media.example.com/sized/x.jpg/330x330.jpg?Signature=THUMBSECRET`,
+      asset_url: `${SIGNED}&i=${id}`, ...over,
+    },
+    meta: { plus_gated_content: { caption: false, message: false } },
+  };
 }
+const next = (token: string) => ({ has_next: true, next_sync_token: "999", next_page_token: token, current_page_token: "__START__" });
 
 function body(...chunks: string[]): AsyncIterable<Uint8Array> {
   return (async function* () {
@@ -33,16 +44,24 @@ async function tempDir() {
 describe("parseFeedPage", () => {
   it("reads items, kinds and the next cursor", () => {
     const page = parseFeedPage({
-      data: [item("1"), item("2", { asset_url: "https://media.example.com/v/2.mp4?sig=x" }), item("3", { media_type: "video" })],
-      meta: { next_page_token: "1786033354973287" },
+      data: [item("1"), item("2", { asset_url: "https://media.example.com/v/2.mp4?sig=x" }), item("3", { asset_type: "video" })],
+      meta: next("1786033354973287"),
     });
     expect(page.items.map((i) => [i.id, i.kind])).toEqual([["1", "photo"], ["2", "video"], ["3", "video"]]);
     expect(page.next).toBe("1786033354973287");
   });
 
-  it("reads a next link with page_token in it, and ends with no cursor", () => {
-    expect(parseFeedPage({ data: [], links: { next: "/api/frames/x/messages?page_token=99" } }).next).toBe("99");
+  it("ends on has_next false, no token, or a token that is not digits; never pages by the sync token", () => {
+    expect(parseFeedPage({ data: [], meta: { ...next("5"), has_next: false } }).next).toBeNull();
     expect(parseFeedPage({ data: [] }).next).toBeNull();
+    expect(parseFeedPage({ data: [], meta: next("../x") }).next).toBeNull();
+    expect(parseFeedPage({ data: [], meta: { has_next: true, next_sync_token: "999" } }).next).toBeNull();
+  });
+
+  it("uses the full asset, not the thumbnail, and leaves out deleted items", () => {
+    const page = parseFeedPage({ data: [item("1"), item("2", { destroyed_at: "2025-01-01T00:00:00Z" })] });
+    expect(page.items.map((i) => i.id)).toEqual(["1"]);
+    expect(page.items[0].assetUrl).toContain("SIGNEDSECRET123");
   });
 
   it("drops items with a non-numeric id or no https link", () => {
@@ -116,8 +135,8 @@ describe("photos export", () => {
   }
 
   const twoPages = () => ({
-    __START__: parseFeedPage({ data: [item("1"), item("2", { caption: "<script>alert(1)</script>" })], meta: { next_page_token: "p2" } }),
-    p2: parseFeedPage({ data: [item("3", { asset_url: "https://media.example.com/v/3.mp4?sig=SIGNEDSECRET123", created_at: "2025-01-02T00:00:00Z" })] }),
+    __START__: parseFeedPage({ data: [item("1"), item("2", { caption: "<script>alert(1)</script>" })], meta: next("22") }),
+    "22": parseFeedPage({ data: [item("3", { asset_url: "https://media.example.com/v/3.mp4?sig=SIGNEDSECRET123", created_at: "2025-01-02T00:00:00Z" })] }),
   });
 
   it("follows the cursor, writes files, a manifest and a gallery, and prints no link", async () => {
@@ -130,6 +149,7 @@ describe("photos export", () => {
     expect(JSON.parse(manifest)).toHaveLength(3);
     for (const text of [manifest, html, out.join("\n")]) {
       expect(text).not.toContain("SIGNEDSECRET123");
+      expect(text).not.toContain("THUMBSECRET");
       expect(text).not.toContain("media.example.com");
       expect(text).not.toContain(TOKEN);
     }
@@ -193,7 +213,7 @@ describe("photos export", () => {
 
   it("stops when Skylight repeats a cursor", async () => {
     const dir = await tempDir();
-    const loop = { __START__: parseFeedPage({ data: [item("1")], meta: { next_page_token: "__START__" } }) };
+    const loop = { __START__: parseFeedPage({ data: [item("1")], meta: next("7") }), "7": parseFeedPage({ data: [], meta: next("7") }) };
     const { d, out } = deps(loop);
     expect(await runPhotosCommand(["export", "--out", dir], d)).toBe(0);
     expect(out.join("\n")).toContain("repeated a page");

@@ -762,7 +762,7 @@ All calls go to `https://app.ourskylight.com/api` (pinned in code). `{f}` is the
 | Task box | `GET /frames/{f}/task_box/items` (live), `POST /frames/{f}/task_box/items`, `DELETE /frames/{f}/task_box/items/{id}` (live) |
 | Lists | `GET/POST /lists`, `GET/PUT/DELETE /lists/{id}`, `POST /lists/{id}/list_items`, `PUT/DELETE /lists/{id}/list_items/{itemId}` |
 | Rewards | `GET/POST /rewards`, `PATCH/DELETE /rewards/{id}`, `POST /rewards/{id}/redeem`, `POST /rewards/{id}/unredeem`, `GET /reward_points` |
-| Photos | `GET /frames/{f}/albums` (local only), `GET /frames/{f}/messages?page_token=` (the photo feed, cursor-paged from `__START__`; `photos export` CLI only) |
+| Photos | `GET /frames/{f}/albums` (local only), `GET /frames/{f}/messages?page_token=` (the photo feed, cursor-paged from `__START__` by `meta.next_page_token`; captured from the web app 2026-12-18; `photos export` CLI only) |
 
 The planning tools make no calls of their own; they combine the calendar, chore, meal and list calls above.
 
