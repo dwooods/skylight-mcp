@@ -158,9 +158,17 @@ Downloads every photo and video in your Skylight feed (Plus) to `~/Pictures/skyl
 date, caption, file name), and an `index.html` gallery you can open in a browser. Read-only on
 Skylight. Run it again to pick up new items: files already there are skipped, and an interrupted
 run resumes. Skylight keeps display copies (about 1200x1600), not your camera originals.
-This is a command and deliberately not an MCP tool. The download links Skylight hands out are
-signed and are never printed or saved; the Skylight sign-in is sent only to Skylight's API host,
-never to the photo storage host.
+This is a command and deliberately not an MCP tool. The Skylight sign-in is sent only to
+Skylight's API host, never to the photo storage host.
+
+How Skylight serves the files: each photo's download link is a CloudFront signed URL that works
+for that one file only (changing the path, the size or the signature gets Access Denied, and the
+storage can't be listed) and expires after about a week (observed 2026-12-18: an `Expires` on a
+round boundary a few days out). After that the link is dead, but the photo is not: every read of
+the feed hands out fresh links. So the command never keeps a link; each run reads the feed again
+and downloads straight away, and the files it saved are yours and never expire. Until it
+expires, anyone holding a link can open that photo, so the command never prints or saves one.
+Don't paste them into chats or issues.
 
 ### Manual setup (without `init`)
 
