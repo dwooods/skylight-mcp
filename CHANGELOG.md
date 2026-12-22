@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.38.0] - 2026-12-22
+
+Built from two web app captures of recipes and the grocery list (2026-12-22). Nothing new here has been run live yet: `scripts/library-recipes-live-check.mjs --groceries` covers the library side.
+
+### Changed
+- **`add_recipe_to_grocery_list` previews first and needs `confirm: true`.** Skylight picks the items out of the recipe's text itself, and its app shows them for review before anything reaches the list. The tool now does the same: the preview names the items, marks those already on the list and returns a `draftId`; `skip` leaves items out. Before, it sent a request the app does not make, whose effect was never checked. `plan_week_meals` with `addRecipesToGroceryList` uses the app's request too, adds everything Skylight picked, and names it in the reply.
+- `create_recipe` saves under Dinner when no category is given (the app always sends one), and takes a category by name or ID.
+
+### Fixed
+- `update_recipe` sends the whole recipe, as the app does; what you leave out stays as it is. It can also move a recipe to another meal category, and refuses a call that changes nothing.
+- `delete_recipe` names the recipe in its preview, and sends the app's "This recipe" choice, which does not ask for planned meals to be deleted. Before, that choice was left out of the request.
+- A recipe ID that is not a number is refused before any request.
+
+### Added
+- Library: `meals.createRecipe`, `updateRecipe` and `deleteRecipe`, each a preview/commit pair, and `meals.previewRecipeGroceries` / `addRecipeGroceries` to choose which ingredients go on the grocery list. `meals.recipes()` and `meals.recipe()` carry `categoryId` and `version`. New error code: `draft_not_ready`.
+
 ## [1.37.0] - 2026-12-22
 
 Built from two web app captures of messages, events and rewards (2026-12-22). The library functions passed `scripts/library-household-live-check.mjs --later-message --event` on a real frame (2026-12-22), except moving a message with `sendAt`. The MCP tools have not been run live.

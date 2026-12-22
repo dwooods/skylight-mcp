@@ -43,6 +43,7 @@ export type WriteErrorCode =
   | "scope_required"
   | "scope_not_allowed"
   | "not_enough_stars"
+  | "draft_not_ready"
   | "skylight_refused"
   | "outcome_unknown"
   | "not_confirmed"

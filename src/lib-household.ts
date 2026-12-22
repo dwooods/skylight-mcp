@@ -510,7 +510,7 @@ function current<R, T extends { version: string }>(record: R | undefined, projec
 
 const base = (id: unknown): string => String(id).split("-")[0]!;
 
-interface CreatePlan<R> {
+export interface CreatePlan<R> {
   preview: HouseholdCreatePreview;
   /** Reads the place the new records will show. */
   read: () => Promise<R[]>;
@@ -521,7 +521,7 @@ interface CreatePlan<R> {
   where: string;
 }
 
-async function commitCreate<R extends { id: unknown }>(plan: CreatePlan<R>): Promise<R[]> {
+export async function commitCreate<R extends { id: unknown }>(plan: CreatePlan<R>): Promise<R[]> {
   const before = new Set((await asRead(plan.read)).map((r) => base(r.id)));
   // The new records, one per expectation, or undefined when any is missing or fits more than one record.
   const landed = (list: R[], only: Set<string> | null): R[] | undefined => {
@@ -552,7 +552,7 @@ async function commitCreate<R extends { id: unknown }>(plan: CreatePlan<R>): Pro
   return found;
 }
 
-interface ChangePlan<R, T> {
+export interface ChangePlan<R, T> {
   preview: HouseholdChangePreview<T>;
   id: string;
   read: () => Promise<R>;
@@ -561,7 +561,7 @@ interface ChangePlan<R, T> {
   where: string;
 }
 
-async function commitChange<R, T>(plan: ChangePlan<R, T>): Promise<R> {
+export async function commitChange<R, T>(plan: ChangePlan<R, T>): Promise<R> {
   if (!plan.preview.changes) return asRead(plan.read);
   try {
     await plan.write();

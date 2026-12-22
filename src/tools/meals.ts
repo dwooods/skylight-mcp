@@ -31,7 +31,7 @@ import {
   createRecipe,
   updateRecipe,
   deleteRecipe,
-  addRecipeToGroceryList,
+  approveGroceryDraft,
   getMealSittingsWithProfiles,
   mealProfileNames,
   createMealSitting,
@@ -40,15 +40,27 @@ import {
   deleteMealSitting,
   mealKind,
   findSeriesStart,
+  type MealCategoryResource,
   type MealDeleteScope,
   type MealEditScope,
 } from "../api/endpoints/meals.js";
 import { parseDate, formatDateForDisplay, getTodayDate, getDateOffset } from "../utils/dates.js";
 import { addDays } from "../utils/schedule.js";
+import { recipeGroceries } from "../utils/recipe-groceries.js";
+import { getListWithItems } from "../api/endpoints/lists.js";
 import { resolveProfileIds } from "../api/endpoints/categories.js";
 import { formatErrorForMcp } from "../utils/errors.js";
 import { getConfig } from "../config.js";
 import { formatAttribute } from "../utils/redact.js";
+
+/** A meal category by ID or by name, ignoring case. */
+async function resolveMealCategory(wanted: string): Promise<MealCategoryResource> {
+  const categories = await getMealCategories();
+  const key = wanted.trim().toLowerCase();
+  const found = categories.find((c) => String(c.id) === key) ?? categories.find((c) => mealCategoryName(c).toLowerCase() === key);
+  if (!found) throw new Error(`No meal category "${wanted}". Use one of: ${categories.map(mealCategoryName).join(", ")}.`);
+  return found;
+}
 
 export function registerMealTools(server: McpServer): void {
   // get_meal_categories tool
@@ -169,39 +181,26 @@ Returns: Recipe details including description.`,
   // create_recipe tool
   server.tool(
     "create_recipe",
-    `Create a new recipe - Plus subscription required.
-
-Use this when:
-- Adding a new family recipe
-- Saving a meal for meal planning
+    `Save a new recipe - Plus subscription required. It plans no meal; use create_meal_sitting for that.
 
 Parameters:
 - summary (required): Recipe name
-- description: Recipe details or instructions
-- mealCategoryId: Category ID (use get_meal_categories)
+- description: Ingredients and steps, as free text. Put one ingredient on each line, as the app does.
+- mealCategoryId: Meal category, by ID or name such as "Lunch" (default Dinner)
 
-Returns: The created recipe.`,
+Returns: The saved recipe with its ID.`,
     {
-      summary: z.string().describe("Recipe name (e.g., 'Spaghetti Bolognese')"),
-      description: z.string().optional().describe("Recipe details or instructions"),
-      mealCategoryId: z.string().optional().describe("Meal category ID"),
+      summary: z.string().trim().min(1).describe("Recipe name (e.g., 'Spaghetti Bolognese')"),
+      description: z.string().optional().describe("Ingredients and steps, one per line"),
+      mealCategoryId: z.string().optional().default("Dinner").describe("Meal category ID or name (default Dinner)"),
     },
     async ({ summary, description, mealCategoryId }) => {
       try {
-        const recipe = await createRecipe({ summary, description, mealCategoryId });
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: `Created recipe "${summary}" (ID: ${recipe.id})`,
-            },
-          ],
-        };
+        const category = await resolveMealCategory(mealCategoryId);
+        const recipe = await createRecipe({ summary, description, mealCategoryId: category.id });
+        return { content: [{ type: "text" as const, text: `Saved recipe "${recipe.attributes.summary ?? summary}" under ${mealCategoryName(category)} (ID: ${recipe.id})` }] };
       } catch (error) {
-        return {
-          content: [{ type: "text" as const, text: formatErrorForMcp(error) }],
-          isError: true,
-        };
+        return { content: [{ type: "text" as const, text: formatErrorForMcp(error) }], isError: true };
       }
     }
   );
@@ -209,39 +208,31 @@ Returns: The created recipe.`,
   // update_recipe tool
   server.tool(
     "update_recipe",
-    `Update an existing recipe - Plus subscription required.
+    `Change a saved recipe - Plus subscription required. Fields left out stay as they are. Meals already planned from the recipe show the change too.
 
 Parameters:
 - recipeId (required): ID of the recipe
 - summary: New name
-- description: New description
+- description: New text; it replaces the whole text, so include the lines to keep (see get_recipe). null clears it.
+- mealCategoryId: Move it to this meal category, by ID or name
 
 Returns: The updated recipe.`,
     {
       recipeId: z.string().describe("ID of the recipe to update"),
-      summary: z.string().optional().describe("New recipe name"),
-      description: z.string().nullable().optional().describe("New description"),
+      summary: z.string().trim().min(1).optional().describe("New recipe name"),
+      description: z.string().nullable().optional().describe("New text, replacing all of the old text"),
+      mealCategoryId: z.string().optional().describe("New meal category ID or name"),
     },
-    async ({ recipeId, summary, description }) => {
+    async ({ recipeId, summary, description, mealCategoryId }) => {
       try {
-        const updates: Parameters<typeof updateRecipe>[1] = {};
-        if (summary !== undefined) updates.summary = summary;
-        if (description !== undefined) updates.description = description;
-
-        const recipe = await updateRecipe(recipeId, updates);
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: `Updated recipe (ID: ${recipe.id})`,
-            },
-          ],
-        };
+        if (summary === undefined && description === undefined && mealCategoryId === undefined) {
+          return { content: [{ type: "text" as const, text: "Nothing to change: give a summary, description or mealCategoryId." }], isError: true };
+        }
+        const category = mealCategoryId === undefined ? undefined : await resolveMealCategory(mealCategoryId);
+        const recipe = await updateRecipe(await getRecipe(recipeId), { summary, description: description === null ? "" : description, mealCategoryId: category?.id });
+        return { content: [{ type: "text" as const, text: `Updated recipe "${recipe.attributes.summary ?? ""}" (ID: ${recipe.id})` }] };
       } catch (error) {
-        return {
-          content: [{ type: "text" as const, text: formatErrorForMcp(error) }],
-          isError: true,
-        };
+        return { content: [{ type: "text" as const, text: formatErrorForMcp(error) }], isError: true };
       }
     }
   );
@@ -249,33 +240,27 @@ Returns: The updated recipe.`,
   // delete_recipe tool
   server.tool(
     "delete_recipe",
-    `Delete a recipe - Plus subscription required.
+    `Permanently delete a saved recipe - Plus subscription required. Meals planned from it are not deleted with it (the app's "This recipe" choice); remove those with delete_meal_sitting.
 
 Parameters:
 - recipeId (required): ID of the recipe to delete
-- confirm: must be true to delete; without it nothing is deleted and a preview is returned.
-
-Note: This permanently removes the recipe.`,
+- confirm: must be true to delete; without it nothing is deleted and a preview naming the recipe is returned.`,
     {
       recipeId: z.string().describe("ID of the recipe to delete"),
       confirm: z.boolean().optional().default(false).describe("Must be true to delete; otherwise only a preview is returned"),
     },
     async ({ recipeId, confirm }) => {
       try {
+        const name = (await getRecipe(recipeId)).attributes.summary ?? "Untitled";
         if (!confirm) {
           return {
-            content: [{ type: "text" as const, text: `Preview only, nothing deleted. Would permanently delete recipe ${recipeId}. Call again with confirm: true after the user says yes.` }],
+            content: [{ type: "text" as const, text: `Preview only, nothing deleted. Would permanently delete the recipe "${name}" (ID: ${recipeId}). Meals planned from it are not deleted with it. Call again with confirm: true after the user says yes.` }],
           };
         }
         await deleteRecipe(recipeId);
-        return {
-          content: [{ type: "text" as const, text: `Deleted recipe (ID: ${recipeId})` }],
-        };
+        return { content: [{ type: "text" as const, text: `Deleted recipe "${name}" (ID: ${recipeId})` }] };
       } catch (error) {
-        return {
-          content: [{ type: "text" as const, text: formatErrorForMcp(error) }],
-          isError: true,
-        };
+        return { content: [{ type: "text" as const, text: formatErrorForMcp(error) }], isError: true };
       }
     }
   );
@@ -283,40 +268,49 @@ Note: This permanently removes the recipe.`,
   // add_recipe_to_grocery_list tool
   server.tool(
     "add_recipe_to_grocery_list",
-    `Add a recipe's ingredients to the grocery list - Plus subscription required.
+    `Put a saved recipe's ingredients on the household's grocery list - Plus subscription required. Skylight itself picks the items out of the recipe's text and sorts them into sections, which takes a few seconds.
 
-Use this when:
-- Planning to make a recipe and need to buy ingredients
-- Adding meal ingredients to shopping list
+Without confirm: true it only shows the picked items (they wait in Skylight, on no list) and returns a draft ID. Show them to the user, then call again with that draftId and confirm: true. It shows on the family's display, so get an explicit yes first.
 
 Parameters:
 - recipeId (required): ID of the recipe
+- draftId: The draft ID from the preview, to add exactly the items shown
+- skip: Items to leave out, by the names the preview gave (all items of that name)
+- confirm: must be true to add
 
-Returns: Confirmation that ingredients were added.`,
+Adding a recipe twice puts its items on the list twice; the preview marks items already there.`,
     {
       recipeId: z.string().describe("ID of the recipe"),
+      draftId: z.string().optional().describe("Draft ID from the preview"),
+      skip: z.array(z.string()).max(200).optional().describe("Names of picked items to leave out"),
+      confirm: z.boolean().optional().default(false).describe("Must be true to add; otherwise only a preview is returned"),
     },
-    async ({ recipeId }) => {
+    async ({ recipeId, draftId, skip, confirm }) => {
+      const reply = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], ...(isError ? { isError } : {}) });
       try {
-        await addRecipeToGroceryList(recipeId);
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: `Added recipe ingredients to grocery list`,
-            },
-          ],
-        };
+        const draft = await recipeGroceries(recipeId, draftId);
+        const { list, items: listed } = await getListWithItems(draft.listId);
+        const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+        const unknown = (skip ?? []).filter((s) => !draft.items.some((i) => same(i.attributes.label, s)));
+        const chosen = draft.items.filter((i) => !(skip ?? []).some((s) => same(i.attributes.label, s)));
+        const lines = draft.items.map((i) => {
+          const a = i.attributes;
+          const already = listed.some((l) => l.attributes.status !== "completed" && same(l.attributes.label, a.label));
+          return `- ${a.label}${a.section ? ` (${a.section})` : ""}${already ? " [already on the list]" : ""}${chosen.includes(i) ? "" : " [skipped]"}`;
+        });
+        const again = `draftId: "${draft.id}"`;
+        if (unknown.length > 0) return reply(`Nothing was added: skip names ${unknown.map((s) => `"${s}"`).join(", ")}, not among the picked items:\n${lines.join("\n")}\nCall again with ${again}.`, true);
+        if (chosen.length === 0) return reply("Nothing was added: every item is skipped.", true);
+        const label = list.attributes.label;
+        if (!confirm) return reply(`Preview only, nothing added to "${label}". Skylight picked:\n${lines.join("\n")}\nTo add them, call again with ${again} and confirm: true after the user says yes.`);
+        await approveGroceryDraft(draft.id, chosen.map((i) => i.id));
+        return reply(`Added to "${label}": ${chosen.map((i) => i.attributes.label).join(", ")}.`);
       } catch (error) {
-        return {
-          content: [{ type: "text" as const, text: formatErrorForMcp(error) }],
-          isError: true,
-        };
+        return reply(`${formatErrorForMcp(error)}${confirm ? "\nCheck get_list_items before trying again." : ""}`, true);
       }
     }
   );
 
-  // get_meal_sittings tool
   server.tool(
     "get_meal_sittings",
     `Get scheduled meals for a date range - Plus subscription required.

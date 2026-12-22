@@ -1,0 +1,69 @@
+// Live check of the library's recipe functions against your own frame. Needs Skylight Plus.
+// Run from the clone after `npm run build`:
+//   node scripts/library-recipes-live-check.mjs              saves, edits and deletes one recipe
+//   node scripts/library-recipes-live-check.mjs --groceries  also puts one item on the grocery list, which SHOWS ON THE DISPLAY for a few seconds
+//
+// The recipe is titled "Live check, delete me" and is gone by the end. Nothing that was there before is changed.
+// --groceries leaves one unapproved item behind in Skylight, on no list, as the app does when you uncheck an item.
+// Uses the stored sign-in (macOS Keychain) and the settings file written by `init`.
+// Prints pass/fail and error codes only: no id, name or text of yours, so the output is safe to paste.
+import { createSkylight } from "../dist/lib.js";
+import { defaultCredentialStore } from "../dist/api/credential-store.js";
+import { readConfigFile } from "../dist/config-file.js";
+
+const cfg = await readConfigFile();
+if (!cfg) { console.error("No settings file. Run `skylight-mcp init` first."); process.exit(2); }
+const sky = createSkylight({ frameId: cfg.frameId, timezone: cfg.timezone, credential: defaultCredentialStore() });
+const TITLE = "Live check, delete me";
+
+let failures = 0;
+const check = (ok, text) => { if (!ok) failures++; console.log(`${ok ? "ok  " : "FAIL"} ${text}`); return ok; };
+const step = async (name, fn) => {
+  try { return await fn(); } catch (error) { check(false, `${name}: ${error?.name ?? "Error"} ${error?.code ?? ""} ${error?.status ?? ""}`); return undefined; }
+};
+const code = (promise) => promise.then(() => "accepted", (e) => e.code);
+const mine = async () => (await sky.meals.recipes()).filter((r) => r.title === TITLE);
+
+const categories = await sky.meals.categories();
+if (categories.length < 2) { console.error("Needs Skylight Plus and at least two meal categories."); process.exit(2); }
+if ((await mine()).length) {
+  console.error(`A recipe titled "${TITLE}" is already there. Delete it in the Skylight app first. Nothing was written.`);
+  process.exit(1);
+}
+const before = (await sky.meals.recipes()).length;
+let added = null;
+
+await step("recipe", async () => {
+  const first = await sky.meals.createRecipe({ title: TITLE, category: categories[0].id });
+  check(first.description === null && first.categoryId === categories[0].id, "meals.createRecipe saved a recipe with no text");
+  let r = await sky.meals.updateRecipe({ id: first.id, version: first.version, description: "zztest beans\nzztest rice" });
+  check(r.title === TITLE && r.categoryId === categories[0].id && r.description === "zztest beans\nzztest rice", "meals.updateRecipe set the text and kept the rest");
+  r = await sky.meals.updateRecipe({ id: r.id, version: r.version, category: categories[1].id });
+  check(r.categoryId === categories[1].id && r.description === "zztest beans\nzztest rice", "it moved to another category and kept its text");
+  check((await sky.meals.recipe(r.id)).version === r.version, "one recipe read on its own has the version the list gives");
+  const stale = await code(sky.meals.deleteRecipe({ id: r.id, version: first.version }));
+  check(stale === "stale", `an old version is refused as stale (got ${stale})`);
+});
+
+if (process.argv.includes("--groceries")) {
+  await step("groceries", async () => {
+    const [r] = await mine();
+    const p = await sky.meals.previewRecipeGroceries({ id: r.id, version: r.version });
+    const had = (await sky.lists.items(p.list.id)).length;
+    check(p.items.length === 2, `Skylight picked two items from two lines (got ${p.items.length})`);
+    const rows = await sky.meals.addRecipeGroceries({ draftId: p.draftId, version: p.version, itemIds: [p.items[0].id] });
+    added = { listId: p.list.id, items: rows.map((i) => ({ id: i.id, version: i.version })) };
+    check(rows.length === 1 && (await sky.lists.items(p.list.id)).length === had + 1, "meals.addRecipeGroceries added the chosen item only");
+    const again = await code(sky.meals.addRecipeGroceries({ draftId: p.draftId, version: p.version, itemIds: [p.items[0].id] }));
+    check(again === "stale" || again === "not_found", `adding it a second time is refused (got ${again})`);
+  });
+} else console.log("info the grocery list was not touched; add --groceries to check that (one item, deleted again)");
+
+await step("clean-up", async () => {
+  if (added) check((await sky.lists.deleteItems(added)).deleted, "the grocery item is gone again");
+  for (const r of await mine()) await sky.meals.deleteRecipe({ id: r.id, version: r.version });
+  check((await mine()).length === 0 && (await sky.meals.recipes()).length === before, "meals.deleteRecipe read back gone, and the recipe count is back to what it was");
+});
+
+console.log(failures === 0 ? "PASS" : `FAILED ${failures}`);
+process.exit(failures === 0 ? 0 : 1);

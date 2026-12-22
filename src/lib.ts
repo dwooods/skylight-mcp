@@ -32,7 +32,7 @@ import { getCalendarEvents, getSourceCalendars } from "./api/endpoints/calendar.
 import { getCategories } from "./api/endpoints/categories.js";
 import { getChores } from "./api/endpoints/chores.js";
 import { getListWithItems, getLists } from "./api/endpoints/lists.js";
-import { getMealCategories, getMealSittingsWithProfiles, getRecipe, getRecipes, mealCategoryName, mealKind, type MealSittingResource } from "./api/endpoints/meals.js";
+import { getMealCategories, getMealSittingsWithProfiles, mealCategoryName, mealKind, type MealSittingResource } from "./api/endpoints/meals.js";
 import { mealVersion } from "./lib-meals.js";
 import {
   commitCreateMeal,
@@ -49,6 +49,7 @@ import {
   type UpdateMealPreview,
 } from "./lib-meal-writes.js";
 import { choreNames, householdApi, toChore, toList, toListItem, type ChoreDto, type HouseholdApi, type ListDto, type ListItemDto } from "./lib-household.js";
+import { recipesApi, type RecipesApi } from "./lib-recipes.js";
 import { addDays, dateInZone, toLocalParts, zonedToEpoch } from "./utils/schedule.js";
 import { redactFeedUrl } from "./utils/redact.js";
 import { parseRrule, type MealRepeat, type OtherRepeat } from "./utils/meal-repeat.js";
@@ -92,6 +93,7 @@ import {
 
 export type { AddFeedOptions, AddFeedPreview, AddFeedResult, FeedDto, RemoveFeedPreview, SetFeedPeoplePreview } from "./lib-feeds.js";
 export type { FeedAddressReason } from "./api/endpoints/source-calendars.js";
+export type { CreateRecipeInput, RecipeCreatePreview, RecipeDetailDto, RecipeDto, RecipeGroceriesInput, RecipeGroceriesPreview, RecipeUpdatePreview, UpdateRecipeInput } from "./lib-recipes.js";
 export type {
   CreateEventInput,
   CreatePreview,
@@ -283,18 +285,6 @@ export interface MealSittingDto {
   version: string;
 }
 
-export interface RecipeDto {
-  id: string;
-  title: string | null;
-}
-
-export interface RecipeDetailDto extends RecipeDto {
-  /** The recipe's text (ingredients, steps, links), exactly as stored. Null when empty. */
-  description: string | null;
-  /** The meal category's name, as `meals.categories()` gives it. */
-  category: string | null;
-}
-
 export interface MealCategoryDto {
   id: string;
   name: string;
@@ -358,9 +348,6 @@ export interface Skylight {
   messages: HouseholdApi["messages"];
   meals: {
     sittings(range: { from: string; to: string }): Promise<MealSittingDto[]>;
-    recipes(): Promise<RecipeDto[]>;
-    /** One recipe with its text. */
-    recipe(id: string): Promise<RecipeDetailDto>;
     categories(): Promise<MealCategoryDto[]>;
     /** Check a new meal and return exactly what `create` would write. Changes nothing. */
     previewCreate(input: CreateMealInput): Promise<CreateMealPreview>;
@@ -374,7 +361,7 @@ export interface Skylight {
     previewDelete(input: DeleteMealInput): Promise<DeleteMealPreview<MealSittingDto>>;
     /** Re-run the same check (including the version), delete, read back until it is gone from that day. */
     delete(input: DeleteMealInput): Promise<{ deleted: true; id: string; scope: "one" | "future" | "all" | null }>;
-  };
+  } & RecipesApi;
   lists: {
     list(): Promise<ListDto[]>;
     items(listId: string): Promise<ListItemDto[]>;
@@ -742,16 +729,7 @@ export function createSkylight(options: CreateSkylightOptions): Skylight {
           return { action: "delete" as const, meal: await withMealNames(plan.found.sitting), scope: plan.scope, effect: plan.effect };
         }),
       delete: (input) => runCommit(() => commitDeleteMeal(input)),
-      recipes: () =>
-        run(async () => (await getRecipes()).map((r) => ({ id: String(r.id), title: str(r.attributes.summary) }))),
-      recipe: (id) =>
-        run(async () => {
-          if (typeof id !== "string" || !/^\d+$/.test(id)) throw new Error("id must be a numeric recipe id.");
-          const [recipe, categories] = await Promise.all([getRecipe(id), getMealCategories()]);
-          const cid = recipe.relationships?.meal_category?.data?.id;
-          const category = categories.find((c) => String(c.id) === String(cid));
-          return { id: String(recipe.id), title: str(recipe.attributes.summary), description: str(recipe.attributes.description), category: category ? mealCategoryName(category) : null };
-        }),
+      ...recipesApi(run, runRead, runCommit),
       categories: () =>
         run(async () => (await getMealCategories()).map((c) => ({ id: String(c.id), name: mealCategoryName(c) }))),
     },

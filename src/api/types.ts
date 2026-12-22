@@ -99,6 +99,8 @@ export interface ListItemAttributes {
   section: string | null;
   position: number | null;
   created_at: string | null;
+  /** True for an item Skylight proposed that nobody has approved yet. A list leaves these out. */
+  draft?: boolean;
 }
 
 export interface ListItemResource {

@@ -1,6 +1,7 @@
 import { getClient } from "../client.js";
 import { cachedLookup } from "../lookup-cache.js";
 import { addDays } from "../../utils/schedule.js";
+import type { ListItemResource } from "../types.js";
 
 // Meal types
 export interface MealCategoryResource {
@@ -113,82 +114,108 @@ export async function getRecipes(options: GetRecipesOptions = {}): Promise<MealR
 export async function getRecipe(recipeId: string): Promise<MealRecipeResource> {
   const client = getClient();
   const response = await client.get<MealRecipeResponse>(
-    `/api/frames/{frameId}/meals/recipes/${recipeId}`,
+    recipePath(recipeId),
     { include: "meal_category" }
   );
   return response.data;
 }
 
-export interface CreateRecipeOptions {
+/** Recipe ids are numeric. Checked before one reaches a URL path. */
+function recipePath(id: string): string {
+  if (!/^\d{1,12}$/.test(id)) throw new Error("Recipe ID must be numeric (see get_recipes).");
+  return `/api/frames/{frameId}/meals/recipes/${id}`;
+}
+
+/** The app's recipe form, sent whole by both the add and the edit (captured 2026-12-22). */
+export interface RecipeForm {
   summary: string;
   description?: string;
-  mealCategoryId?: string;
+  mealCategoryId: string;
 }
 
-/**
- * Create a new recipe
- */
-export async function createRecipe(options: CreateRecipeOptions): Promise<MealRecipeResource> {
-  const client = getClient();
-  const body: Record<string, unknown> = {
-    summary: options.summary,
-    description: options.description ?? null,
-  };
-  if (options.mealCategoryId) {
-    body.meal_category_id = options.mealCategoryId;
-  }
-  const response = await client.post<MealRecipeResponse>(
-    "/api/frames/{frameId}/meals/recipes",
-    body
-  );
+const recipeBody = (summary: string, description: string, mealCategoryId: string | null) => ({ meal_category_id: mealCategoryId, summary, description });
+
+/** Save a recipe. */
+export async function createRecipe(form: RecipeForm): Promise<MealRecipeResource> {
+  const response = await getClient().request<MealRecipeResponse>("/api/frames/{frameId}/meals/recipes", {
+    method: "POST",
+    params: { include: "meal_category" },
+    body: recipeBody(form.summary, form.description ?? "", form.mealCategoryId),
+  });
   return response.data;
 }
 
-export interface UpdateRecipeOptions {
-  summary?: string;
-  description?: string | null;
-  mealCategoryId?: string | null;
-}
-
-/**
- * Update a recipe
- */
-export async function updateRecipe(
-  recipeId: string,
-  options: UpdateRecipeOptions
-): Promise<MealRecipeResource> {
-  const client = getClient();
-  const body: Record<string, unknown> = {};
-  if (options.summary !== undefined) body.summary = options.summary;
-  if (options.description !== undefined) body.description = options.description;
-  if (options.mealCategoryId !== undefined) body.meal_category_id = options.mealCategoryId;
-
-  const response = await client.request<MealRecipeResponse>(
-    `/api/frames/{frameId}/meals/recipes/${recipeId}`,
-    { method: "PATCH", body }
-  );
+/** Change a recipe. The app sends all three fields, so those not being changed come from `current`. */
+export async function updateRecipe(current: MealRecipeResource, changes: Partial<RecipeForm>): Promise<MealRecipeResource> {
+  const a = current.attributes;
+  const response = await getClient().request<MealRecipeResponse>(recipePath(current.id), {
+    method: "PATCH",
+    params: { include: "meal_category" },
+    body: recipeBody(changes.summary ?? a.summary ?? "", changes.description ?? a.description ?? "", changes.mealCategoryId ?? current.relationships?.meal_category?.data?.id ?? null),
+  });
   return response.data;
 }
 
 /**
- * Delete a recipe
+ * Delete a recipe with the app's "This recipe" choice, which sends an empty `apply_to_sittings` (captured
+ * 2026-12-22). Its other choice, "This recipe and planned meals", is not captured yet.
  */
 export async function deleteRecipe(recipeId: string): Promise<void> {
-  const client = getClient();
-  await client.request(`/api/frames/{frameId}/meals/recipes/${recipeId}`, {
-    method: "DELETE",
-  });
+  await getClient().request(recipePath(recipeId), { method: "DELETE", params: { apply_to_sittings: "" } });
 }
 
+/** How long to wait for Skylight to read a recipe's ingredients. It took about a second when captured. */
+export const groceryDraftPolicy = { checks: 20, delayMs: 1000 };
+
 /**
- * Add recipe ingredients to grocery list
+ * The grocery items Skylight read from a recipe's text. They wait as drafts: a list does not show them
+ * until they are approved, and one never approved stays out of sight (both seen 2026-12-22).
  */
-export async function addRecipeToGroceryList(recipeId: string): Promise<void> {
-  const client = getClient();
-  await client.post(
-    `/api/frames/{frameId}/meals/recipes/${recipeId}/add_to_grocery_list`,
-    {}
-  );
+export interface GroceryDraft {
+  id: string;
+  /** `processing`, `ready_for_draft_review`, `partially_approved` and `approved` have been seen. */
+  status: string | null;
+  /** The list they go to: the household's grocery list. */
+  listId: string | null;
+  items: ListItemResource[];
+}
+
+const INTENTS = "/api/frames/{frameId}/auto_creation_intents";
+function draftPath(id: string): string {
+  if (!/^\d{1,12}$/.test(id)) throw new Error("Draft ID must be numeric (see add_recipe_to_grocery_list).");
+  return `${INTENTS}/${id}`;
+}
+
+/** Ask Skylight to read a recipe's ingredients, as the app's Add to Grocery List does. Resolves with the draft's id. */
+export async function startGroceryDraft(recipeId: string): Promise<string> {
+  const response = await getClient().post<{ meta?: { auto_creation_intent_id?: string | number } }>(`${recipePath(recipeId)}/add_to_grocery_list`, { draft: true });
+  const id = response?.meta?.auto_creation_intent_id;
+  if (id === undefined || id === null) throw new Error("Skylight accepted the request but named no draft. Nothing is on the grocery list.");
+  return String(id);
+}
+
+/** Read a draft, waiting while Skylight is still working on it. The items are read only once it has finished. */
+export async function readGroceryDraft(draftId: string): Promise<GroceryDraft> {
+  type Intent = { data?: { attributes?: { status?: string }; relationships?: { list?: { data?: { id: string | number } | null } } } };
+  const path = draftPath(draftId);
+  let intent = await getClient().get<Intent>(path);
+  for (let i = 1; i < groceryDraftPolicy.checks && intent.data?.attributes?.status === "processing"; i++) {
+    await new Promise((resolve) => setTimeout(resolve, groceryDraftPolicy.delayMs));
+    intent = await getClient().get<Intent>(path);
+  }
+  const status = intent.data?.attributes?.status ?? null;
+  const listId = intent.data?.relationships?.list?.data?.id;
+  const items = status === "processing" ? [] : ((await getClient().get<{ data?: ListItemResource[] }>(`${path}/created_list_items`)).data ?? []);
+  return { id: draftId, status, listId: listId === undefined || listId === null ? null : String(listId), items };
+}
+
+/** The drafted items not on the list yet. */
+export const waitingItems = (draft: GroceryDraft): ListItemResource[] => draft.items.filter((i) => i.attributes.draft === true);
+
+/** Put drafted items on the list. Skylight refuses the whole request when one of them is on it already. */
+export async function approveGroceryDraft(draftId: string, itemIds: string[]): Promise<ListItemResource[]> {
+  if (itemIds.length === 0) throw new Error("No items to add.");
+  return (await getClient().post<{ data?: ListItemResource[] }>(`${draftPath(draftId)}/created_list_items/bulk_approve`, { ids: itemIds })).data ?? [];
 }
 
 export interface GetMealSittingsOptions {

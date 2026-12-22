@@ -32,6 +32,7 @@ function stub(): Array<{ url: string; method: string }> {
       seen.push({ url: String(url), method: init?.method ?? "GET" });
       if (String(url).includes("/chores?")) return new Response(JSON.stringify({ data: [{ id: "100", type: "chore", attributes: { summary: "Dishes", status: "pending", start: "2026-11-03", recurring: false } }] }), { status: 200 });
       if (/\/lists\/5$/.test(String(url))) return new Response(JSON.stringify({ data: { id: "5", type: "list", attributes: { label: "Food", kind: "shopping", color: null } }, included: [{ id: "9", type: "list_item", attributes: { label: "Milk", status: "pending", section: null } }] }), { status: 200 });
+      if (/\/meals\/recipes\/3\?/.test(String(url))) return new Response(JSON.stringify({ data: { id: "3", type: "meal_recipe", attributes: { summary: "Soup" } } }), { status: 200 });
       return new Response(JSON.stringify({ data: [] }), { status: 200 });
     })
   );
