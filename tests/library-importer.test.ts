@@ -61,6 +61,7 @@ function fixtures(over: Record<string, unknown> = {}): Record<string, unknown> {
     "/meals/sittings": { data: [{ id: "5", type: "meal_sitting", attributes: { summary: "Tacos", instances: ["2037-03-03"], recurring: false }, relationships: { meal_category: { data: { id: "3", type: "x" } } } }] },
     "/meals/categories": { data: [{ id: "3", type: "meal_category", attributes: { label: "Dinner" } }] },
     "/meals/recipes": { data: [{ id: "8", type: "meal_recipe", attributes: { summary: "Soup" } }] },
+    "/meals/recipes/8": { data: { id: "8", type: "meal_recipe", attributes: { summary: "Soup", description: "Boil." } } },
     "/lists": { data: [{ id: "5", type: "list", attributes: { label: "Groceries", kind: "shopping", color: "#abc" } }] },
     "/lists/5": { data: { id: "5", type: "list", attributes: { label: "Groceries" } }, included: [{ id: "50", type: "list_item", attributes: { label: "Milk", status: "pending", section: null } }] },
     ...over,
@@ -122,14 +123,17 @@ describe("library entry, from the importer's side (packed package)", () => {
     expect(out).toEqual(["createSkylight"]);
   });
 
-  it("1b. the created object has exactly the Phase 1 read methods, no more", () => {
+  it("1b. the created object has exactly the listed methods, no more", () => {
     const { out } = runImporter(`${make}\nreturn Object.fromEntries(Object.entries(sky).map(([k, v]) => [k, Object.keys(v).sort()]));`);
     expect(out).toEqual({
       calendar: ["addFeed", "create", "delete", "events", "previewAddFeed", "previewCreate", "previewDelete", "previewRemoveFeed", "previewSetFeedPeople", "previewUpdate", "removeFeed", "setFeedPeople", "sources", "update"],
       profiles: ["list"],
       labels: ["list"],
-      chores: ["list"],
-      meals: ["categories", "create", "delete", "previewCreate", "previewDelete", "previewUpdate", "recipes", "sittings", "update"],
+      chores: ["create", "createRoutine", "delete", "list", "previewCreate", "previewCreateRoutine", "previewDelete", "previewSetDone", "setDone"],
+      rewards: ["balances", "create", "delete", "list", "previewCreate", "previewDelete"],
+      taskBox: ["create", "delete", "list", "previewCreate", "previewDelete"],
+      messages: ["create", "delete", "list", "previewCreate", "previewDelete", "previewUpdate", "update"],
+      meals: ["categories", "create", "delete", "previewCreate", "previewDelete", "previewUpdate", "recipe", "recipes", "sittings", "update"],
       lists: ["items", "list"],
     });
   });
@@ -169,7 +173,7 @@ describe("library entry, from the importer's side (packed package)", () => {
 
     const r = runImporter(`${make}
       const refused = [];
-      for (const call of [() => sky.lists.items("//evil.example/x"), () => sky.lists.items("5/../../x"), () => sky.calendar.events({ from: "https://evil.example", to: "2037-03-04" }), () => sky.chores.list({ date: "2037-03-03?x=1" })]) {
+      for (const call of [() => sky.lists.items("//evil.example/x"), () => sky.lists.items("5/../../x"), () => sky.meals.recipe("8/../../x"), () => sky.messages.list({ from: "https://evil.example", to: "2037-03-04" }), () => sky.rewards.delete({ id: "//evil.example", version: "x" }), () => sky.calendar.events({ from: "https://evil.example", to: "2037-03-04" }), () => sky.chores.list({ date: "2037-03-03?x=1" })]) {
         try { await call(); } catch { refused.push(true); }
       }
       await sky.calendar.events({ from: "2037-03-03", to: "2037-03-04" });
@@ -182,9 +186,17 @@ describe("library entry, from the importer's side (packed package)", () => {
       await sky.meals.categories();
       await sky.lists.list();
       await sky.lists.items("5");
+      await sky.meals.recipe("8");
+      await sky.rewards.list();
+      await sky.rewards.balances();
+      await sky.taskBox.list();
+      await sky.messages.list({ from: "2037-03-03", to: "2037-03-04" });
+      await sky.rewards.create({ title: "x", points: 1, profileIds: ["11"] }).catch(() => {});
+      await sky.messages.create({ text: "x" }).catch(() => {});
       return refused.length;`);
-    expect(r.out).toBe(4);
-    expect(r.calls.length).toBeGreaterThan(8);
+    expect(r.out).toBe(7);
+    expect(r.calls.length).toBeGreaterThan(15);
+    expect(r.calls.filter((c) => c.method === "POST")).toHaveLength(2);
     for (const c of r.calls) {
       expect(c.host).toBe("app.ourskylight.com");
       expect(c.auth).toBe("Bearer tok-test-1");

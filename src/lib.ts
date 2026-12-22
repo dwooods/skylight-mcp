@@ -17,7 +17,8 @@
  * Reads, plus calendar event writes (experimental): create, update and delete, each as a preview
  * and a commit with identical arguments that share one check (src/lib-writes.ts); meals likewise
  * (src/lib-meal-writes.ts); and subscribed feeds: add, remove, set whose they are (src/lib-feeds.ts).
- * Other writes, messages, account-calendar management and login are deliberately not exported.
+ * Chores, rewards, the Task Box and messages are in src/lib-household.ts, on the same contract.
+ * List writes, label deletes, account-calendar management and login are deliberately not exported.
  *
  * Honest limit: an importer holds a live bearer token and can do whatever the token
  * allows. These guards stop accidents and token leakage, not a malicious importer.
@@ -31,7 +32,7 @@ import { getCalendarEvents, getSourceCalendars } from "./api/endpoints/calendar.
 import { getCategories } from "./api/endpoints/categories.js";
 import { getChores } from "./api/endpoints/chores.js";
 import { getListWithItems, getLists } from "./api/endpoints/lists.js";
-import { getMealCategories, getMealSittingsWithProfiles, getRecipes, mealCategoryName, mealKind, type MealSittingResource } from "./api/endpoints/meals.js";
+import { getMealCategories, getMealSittingsWithProfiles, getRecipe, getRecipes, mealCategoryName, mealKind, type MealSittingResource } from "./api/endpoints/meals.js";
 import { mealVersion } from "./lib-meals.js";
 import {
   commitCreateMeal,
@@ -47,11 +48,11 @@ import {
   type UpdateMealInput,
   type UpdateMealPreview,
 } from "./lib-meal-writes.js";
-import { isChoreDone, parseOccurrenceId } from "./api/endpoints/chores.js";
+import { choreNames, householdApi, toChore, type ChoreDto, type HouseholdApi } from "./lib-household.js";
 import { addDays, dateInZone, toLocalParts, zonedToEpoch } from "./utils/schedule.js";
 import { redactFeedUrl } from "./utils/redact.js";
 import { parseRrule, type MealRepeat, type OtherRepeat } from "./utils/meal-repeat.js";
-import type { CalendarEventResource, CategoryResource, ChoreResource, SourceCalendarResource } from "./api/types.js";
+import type { CalendarEventResource, CategoryResource, SourceCalendarResource } from "./api/types.js";
 import {
   afterWrite,
   asRead,
@@ -117,6 +118,25 @@ export type {
   UpdateMealPreview,
   Weekday,
 } from "./lib-meal-writes.js";
+export type {
+  ChoreDto,
+  ChoreRef,
+  CreateChoreInput,
+  CreateMessageInput,
+  CreateRewardInput,
+  CreateRoutineInput,
+  CreateTaskBoxItemInput,
+  DeleteChoreInput,
+  HouseholdChangePreview,
+  HouseholdCreatePreview,
+  ItemRef,
+  MessageDto,
+  RewardDto,
+  SetChoreDoneInput,
+  StarBalanceDto,
+  TaskBoxItemDto,
+  UpdateMessageInput,
+} from "./lib-household.js";
 export type { SeriesInput } from "./utils/series.js";
 
 export type { CredentialStore };
@@ -221,20 +241,6 @@ export interface LabelDto {
   color: string | null;
 }
 
-export interface ChoreDto {
-  id: string;
-  title: string;
-  date: string | null;
-  time: string | null;
-  status: string;
-  done: boolean;
-  profile: string | null;
-  upForGrabs: boolean;
-  routine: boolean;
-  recurring: boolean;
-  points: number | null;
-}
-
 export interface MealSittingDto {
   id: string;
   dates: string[];
@@ -265,6 +271,13 @@ export interface MealSittingDto {
 export interface RecipeDto {
   id: string;
   title: string | null;
+}
+
+export interface RecipeDetailDto extends RecipeDto {
+  /** The recipe's text (ingredients, steps, links), exactly as stored. Null when empty. */
+  description: string | null;
+  /** The meal category's name, as `meals.categories()` gives it. */
+  category: string | null;
 }
 
 export interface MealCategoryDto {
@@ -338,10 +351,15 @@ export interface Skylight {
    * Pass one or the other, not both. A repeating chore appears once per day it falls on; `date`
    * on each item is that day.
    */
-  chores: { list(options: { date: string; profile?: string } | { from: string; to: string; profile?: string }): Promise<ChoreDto[]> };
+  chores: { list(options: { date: string; profile?: string } | { from: string; to: string; profile?: string }): Promise<ChoreDto[]> } & HouseholdApi["chores"];
+  rewards: HouseholdApi["rewards"];
+  taskBox: HouseholdApi["taskBox"];
+  messages: HouseholdApi["messages"];
   meals: {
     sittings(range: { from: string; to: string }): Promise<MealSittingDto[]>;
     recipes(): Promise<RecipeDto[]>;
+    /** One recipe with its text. */
+    recipe(id: string): Promise<RecipeDetailDto>;
     categories(): Promise<MealCategoryDto[]>;
     /** Check a new meal and return exactly what `create` would write. Changes nothing. */
     previewCreate(input: CreateMealInput): Promise<CreateMealPreview>;
@@ -566,26 +584,6 @@ function toSource(cal: SourceCalendarResource, labels: Map<string, string>, cate
   };
 }
 
-function toChore(chore: ChoreResource, names: Map<string, string>): ChoreDto {
-  const a = chore.attributes;
-  const cid = chore.relationships?.category?.data?.id;
-  return {
-    id: String(chore.id),
-    title: str(a.summary) ?? "",
-    // An occurrence of a repeating chore carries its own day in its id ({series}-{YYYY-MM-DD}-{HHMM},
-    // verified live for completions); `start` may be the series' first day.
-    date: parseOccurrenceId(String(chore.id))?.instanceDate ?? str(a.start),
-    time: str(a.start_time),
-    status: str(a.status) ?? "",
-    done: isChoreDone(a.status),
-    profile: cid ? (names.get(String(cid)) ?? null) : null,
-    upForGrabs: a.up_for_grabs === true,
-    routine: a.routine === true,
-    recurring: a.recurring === true,
-    points: typeof a.reward_points === "number" ? a.reward_points : null,
-  };
-}
-
 // ---------------------------------------------------------------------------
 
 export function createSkylight(options: CreateSkylightOptions): Skylight {
@@ -609,6 +607,8 @@ export function createSkylight(options: CreateSkylightOptions): Skylight {
     });
   const eventResult = (stored: CalendarEventResource) =>
     afterWrite(String(stored.id), "the calendar", async () => toEvent(stored, new Map((await getCategories()).map((c) => [String(c.id), c]))));
+
+  const household = householdApi(config.timezone, run, runRead, runCommit);
 
   return {
     calendar: {
@@ -675,7 +675,11 @@ export function createSkylight(options: CreateSkylightOptions): Skylight {
             .map((c) => ({ id: String(c.id), label: categoryName(c) as string, color: str(c.attributes.color) }))
         ),
     },
+    rewards: household.rewards,
+    taskBox: household.taskBox,
+    messages: household.messages,
     chores: {
+      ...household.chores,
       list: (opts) =>
         run(async () => {
           const o = (opts ?? {}) as { date?: unknown; from?: unknown; to?: unknown; profile?: unknown };
@@ -693,7 +697,7 @@ export function createSkylight(options: CreateSkylightOptions): Skylight {
           }
           // `before` is inclusive: the one-day call has always sent after = before = the day.
           const result = await getChores({ after: from, before: to, includeLate: false, includeUpForGrabs: true });
-          const names = new Map(result.categories.map((c) => [String(c.id), c.attributes.label ?? ""]));
+          const names = choreNames(result.categories);
           let chores = result.chores.map((c) => toChore(c, names));
           if (o.profile !== undefined) {
             if (typeof o.profile !== "string") throw new Error("profile must be a profile name.");
@@ -738,6 +742,14 @@ export function createSkylight(options: CreateSkylightOptions): Skylight {
       delete: (input) => runCommit(() => commitDeleteMeal(input)),
       recipes: () =>
         run(async () => (await getRecipes()).map((r) => ({ id: String(r.id), title: str(r.attributes.summary) }))),
+      recipe: (id) =>
+        run(async () => {
+          if (typeof id !== "string" || !/^\d+$/.test(id)) throw new Error("id must be a numeric recipe id.");
+          const [recipe, categories] = await Promise.all([getRecipe(id), getMealCategories()]);
+          const cid = recipe.relationships?.meal_category?.data?.id;
+          const category = categories.find((c) => String(c.id) === String(cid));
+          return { id: String(recipe.id), title: str(recipe.attributes.summary), description: str(recipe.attributes.description), category: category ? mealCategoryName(category) : null };
+        }),
       categories: () =>
         run(async () => (await getMealCategories()).map((c) => ({ id: String(c.id), name: mealCategoryName(c) }))),
     },

@@ -174,16 +174,16 @@ const UPDATE_KEYS = new Set(["id", "date", "version", "scope", "changes"]);
 const DELETE_KEYS = new Set(["id", "date", "version", "scope"]);
 const CHANGE_KEYS = new Set(["title", "category", "description", "note", "profileIds", "date", "repeat"]);
 
-function obj(value: unknown, what: string): Record<string, unknown> {
+export function obj(value: unknown, what: string): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw writeError("bad_input", `${what} needs an object.`);
   return value as Record<string, unknown>;
 }
 
-function noUnknown(raw: Record<string, unknown>, keys: Set<string>, where = ""): void {
+export function noUnknown(raw: Record<string, unknown>, keys: Set<string>, where = ""): void {
   for (const key of Object.keys(raw)) if (!keys.has(key)) throw writeError("bad_input", `Unknown field "${where}${key}".`);
 }
 
-function realDate(value: unknown, field: string): string {
+export function realDate(value: unknown, field: string): string {
   if (typeof value !== "string") throw writeError("bad_input", `${field} must be a date, YYYY-MM-DD.`);
   try {
     return assertIsoDate(value);
@@ -192,7 +192,7 @@ function realDate(value: unknown, field: string): string {
   }
 }
 
-function title(value: unknown): string {
+export function title(value: unknown): string {
   if (typeof value !== "string" || value.trim() === "") throw writeError("invalid_title", "title must be non-empty text.");
   const t = value.trim();
   if (t.length > TITLE_MAX) throw writeError("invalid_title", `title is over ${TITLE_MAX} characters.`);
@@ -208,13 +208,13 @@ function text(value: unknown, field: string): string {
   return value.trim();
 }
 
-function ids(value: unknown, field: string): string[] {
+export function ids(value: unknown, field: string): string[] {
   if (!Array.isArray(value)) throw writeError("bad_input", `${field} must be a list of ids.`);
   for (const v of value) if (typeof v !== "string" || !ID.test(v)) throw writeError("bad_input", `${field} must hold numeric id strings.`);
   return [...new Set(value as string[])];
 }
 
-function sameText(stored: unknown, wanted: string | null): boolean {
+export function sameText(stored: unknown, wanted: string | null): boolean {
   return (typeof stored === "string" ? stored : "").trim() === (wanted ?? "").trim();
 }
 
