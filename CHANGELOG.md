@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `delete_label` takes `mergeInto`: Skylight's own Merge Label (`DELETE /categories/{id}?reassign_to_category_id=`, captured from the iOS app 2026-11-04). The label's events move to another label and nothing is removed. Preview first; the events are read back afterwards and any that did not move are reported. Refused into a profile. Local server only, like the rest of `delete_label`. Not yet run live on a label with events. (Reverses the 2026-11-08 "no merge" decision; asked for by David, 2026-12-22.)
+
+### Fixed
+- `create_task` sent a JSON:API wrapper, the format that made `create_chore` and `create_reward` fail with 422 until 1.17.0. It now sends the flat body captured from the web app (2026-11-08), and reports an error when Skylight returns no item. Not yet run live.
+- `get_list_items` now prints the list's id and each item's id. `update_list_item` and `delete_list_item` need both, and no tool showed the item ids.
+
 ## [1.34.0] - 2026-12-18
 
 ### Added

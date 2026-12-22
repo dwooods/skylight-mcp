@@ -12,7 +12,7 @@
  */
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { deleteCategory, getCategories, labelDeleteRefusal } from "../api/endpoints/categories.js";
+import { deleteCategory, getCategories, labelDeleteRefusal, labelMergeRefusal } from "../api/endpoints/categories.js";
 import { getCalendarEvents } from "../api/endpoints/calendar.js";
 import { readBackUntil } from "../api/endpoints/source-calendars.js";
 import { getConfig } from "../config.js";
@@ -41,6 +41,8 @@ function categoryIdsOf(event: CalendarEventResource): string[] {
 interface LabelUsage {
   /** Upcoming events that carry the label at all. */
   counts: Map<string, number>;
+  /** Ids of the upcoming events that carry the label at all. */
+  carriers: Map<string, string[]>;
   /** Upcoming events that carry ONLY this label: the ones a delete removes. */
   sole: Map<string, CalendarEventResource[]>;
 }
@@ -51,17 +53,21 @@ async function labelUsage(): Promise<LabelUsage> {
   const today = getTodayDate(tz);
   const events = await getCalendarEvents({ dateMin: today, dateMax: addDays(today, LOOKAHEAD_DAYS), timezone: tz });
   const counts = new Map<string, number>();
+  const carriers = new Map<string, string[]>();
   const sole = new Map<string, CalendarEventResource[]>();
   for (const e of events) {
     const ids = categoryIdsOf(e);
-    for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
+    for (const id of ids) {
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+      carriers.set(id, [...(carriers.get(id) ?? []), String(e.id)]);
+    }
     if (ids.length === 1) {
       const list = sole.get(ids[0]!) ?? [];
       list.push(e);
       sole.set(ids[0]!, list);
     }
   }
-  return { counts, sole };
+  return { counts, carriers, sole };
 }
 
 function eventLine(e: CalendarEventResource): string {
@@ -78,6 +84,39 @@ function describe(cat: CategoryResource, count: number): string {
   const bits = [`${count} upcoming event${count === 1 ? "" : "s"} in the next ${LOOKAHEAD_DAYS} days`];
   if (feeds.length > 0) bits.push(`written to by ${feeds.length} synced calendar${feeds.length === 1 ? "" : "s"}`);
   return `- ${cat.attributes.label ?? "(unnamed)"} [label ID: ${cat.id}]: ${bits.join(", ")}`;
+}
+
+/**
+ * Merge `cat` into `into`: Skylight's own reassign-then-delete. The capture (2026-11-04) was of a label
+ * with no events, so after a merge this reads the events back and says plainly if any did not move.
+ */
+async function mergeLabel(cat: CategoryResource, into: CategoryResource, events: string[], confirm: boolean) {
+  const say = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], isError });
+  const from = `"${cat.attributes.label}" (ID: ${cat.id})`;
+  const to = `"${into.attributes.label}" (ID: ${into.id})`;
+  const many = (n: number) => `${n} upcoming event${n === 1 ? "" : "s"}`;
+  if (!confirm) {
+    return say(
+      `Preview only, nothing changed. This would move ${many(events.length)} from ${from} to ${to}, then permanently delete ${from}. Past events with the label should move too, but are not counted here. It cannot be undone.\n\nShow the user this. If they say yes to exactly these two labels, call delete_label again with the same labelId and mergeInto, and confirm: true.`
+    );
+  }
+  await deleteCategory(cat.id, into.id);
+  const back = await readBackUntil(() => getCategories(false), (all) => !all.some((c) => c.id === cat.id));
+  if (!back.ok) return say(`Skylight accepted the merge but ${from} still shows in the label list. Check the Skylight app.`, true);
+  const missing = (usage: LabelUsage): number => {
+    const now = new Set(usage.carriers.get(into.id) ?? []);
+    return events.filter((id) => !now.has(id)).length;
+  };
+  let left: number;
+  try {
+    left = missing((await readBackUntil(labelUsage, (usage) => missing(usage) === 0)).value);
+  } catch {
+    return say(`Merged ${from} into ${to}: the label is gone, but reading the events back failed. Check that its ${many(events.length)} now show ${to} in get_calendar_events.`, true);
+  }
+  if (left > 0) {
+    return say(`Merged ${from} into ${to}: the label is gone, but ${left} of its ${many(events.length)} do not show the new label on reading back. Check them in the Skylight app.`, true);
+  }
+  return say(`Merged ${from} into ${to}. Confirmed by reading back: the label is gone and its ${many(events.length)} carry the new one.`);
 }
 
 export function registerLabelTools(server: McpServer): void {
@@ -108,22 +147,24 @@ A label with no upcoming events and no synced calendar is unused. Labels are not
 
   server.tool(
     "delete_label",
-    `Delete one calendar label. Preview first, then confirm. The Skylight app cannot do this.
+    `Delete one calendar label, or merge it into another label. Preview first, then confirm. The Skylight web app can do neither (the iOS app can).
 
 Parameters:
 - labelId (required): from get_labels
+- mergeInto: another label's ID, from get_labels. Skylight moves this label's events to that label, then deletes this one, so no event is removed. Leave it out for a plain delete. Merging cannot be undone.
 - confirm: must be true to delete. Without it nothing is deleted and the label is shown with its upcoming-event count.
 
 Always show the user the preview and wait for a yes to that exact label before calling again with confirm: true.
 
-What a delete does (as the Skylight app states it): events that carry ONLY this label are removed from Skylight; events that also have a profile or another label stay and lose this one. The preview lists the upcoming events that would be removed.
+What a plain delete does (as the Skylight app states it): events that carry ONLY this label are removed from Skylight; events that also have a profile or another label stay and lose this one. The preview lists the upcoming events that would be removed.
 
-Refused, with the reason, even with confirm: a profile (a family member), and a label a synced calendar still writes to (deleting it would unsync that calendar).`,
+Refused, with the reason, even with confirm: a profile (a family member), and a label a synced calendar still writes to (deleting it would unsync that calendar). A merge into a profile, or into the same label, is refused too.`,
     {
       labelId: z.string().regex(/^\d+$/).describe("Label ID from get_labels"),
+      mergeInto: z.string().regex(/^\d+$/).optional().describe("Label ID that takes over this label's events. Omit to delete the label without moving them"),
       confirm: z.boolean().default(false).describe("Must be true to delete; otherwise only a preview is returned"),
     },
-    async ({ labelId, confirm }) => {
+    async ({ labelId, mergeInto, confirm }) => {
       const fail = (text: string) => ({ content: [{ type: "text" as const, text }], isError: true });
       try {
         const cats = await getCategories(false);
@@ -131,8 +172,15 @@ Refused, with the reason, even with confirm: a profile (a family member), and a 
         if (!cat) return fail(`No label with ID ${labelId}. Nothing was deleted. Check get_labels.`);
         const refusal = labelDeleteRefusal(cat);
         if (refusal) return fail(`${refusal} Nothing was deleted.`);
-        const { counts, sole } = await labelUsage();
+        const into = mergeInto === undefined ? undefined : cats.find((c) => c.id === mergeInto);
+        if (mergeInto !== undefined) {
+          if (!into) return fail(`No label with ID ${mergeInto} to merge into. Nothing was deleted. Check get_labels.`);
+          const mergeRefusal = labelMergeRefusal(cat, into);
+          if (mergeRefusal) return fail(`${mergeRefusal} Nothing was deleted.`);
+        }
+        const { counts, sole, carriers } = await labelUsage();
         const count = counts.get(cat.id) ?? 0;
+        if (into) return await mergeLabel(cat, into, carriers.get(cat.id) ?? [], confirm);
         const removed = sole.get(cat.id) ?? [];
         const shared = count - removed.length;
         const line = describe(cat, count);
