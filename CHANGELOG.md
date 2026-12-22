@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.37.0] - 2026-12-22
 
-Built from two web app captures of messages, events and rewards (2026-12-22). Nothing new here has been run live yet; `scripts/library-household-live-check.mjs` covers it.
+Built from two web app captures of messages, events and rewards (2026-12-22). The library functions passed `scripts/library-household-live-check.mjs --later-message --event` on a real frame (2026-12-22), except moving a message with `sendAt`. The MCP tools have not been run live.
 
 ### Fixed
 - **`update_reward`, `redeem_reward` and `unredeem_reward` sent requests the app does not make** (a JSON:API wrapper, and a body on a call that has none). They now send the app's own. An update carries the whole reward, so changing the cost keeps the description and emoji.
