@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.37.0] - 2026-12-22
+
+Built from two web app captures of messages, events and rewards (2026-12-22). Nothing new here has been run live yet; `scripts/library-household-live-check.mjs` covers it.
+
+### Fixed
+- **`update_reward`, `redeem_reward` and `unredeem_reward` sent requests the app does not make** (a JSON:API wrapper, and a body on a call that has none). They now send the app's own. An update carries the whole reward, so changing the cost keeps the description and emoji.
+- `delete_message` and `update_message` could not reach a message more than 31 days from today. Give its `date`.
+
+### Added
+- `send_message`: `sendAt` shows a message at a set time and `repeatWeeklyUntil` repeats it every week. A past time is refused: Skylight accepts one without complaint and files the message in the past.
+- `update_message` works on messages to named profiles (who it is for stays as it was) and on weekly messages (every showing changes), and `sendAt` moves a one-time message.
+- `adjust_stars`: give a person stars or take some away, never below zero, with the balance read back. Also hosted.
+- `redeem_reward` checks the balance and whose reward it is before spending anything.
+- `countdown` on `create_calendar_event` and `update_calendar_event`, for one-off events on Skylight's own calendar.
+- `update_calendar_event` changes the notes of a whole series (scope `all`) on Skylight's own calendar.
+- Library: `rewards.update`, `redeem`, `unredeem` and `adjustStars`, each a preview/commit pair, and `rewards.list({ redeemedSince })`; `description` and `emoji` on `rewards.create`; rewards carry `description`, `emoji` and `redeemedAt`. `messages.create` takes `sendAt` and `repeatWeeklyUntil`; `messages.update` and `delete` take `date`, and `update` takes `sendAt`. Events carry `countdown`, and `calendar.create` and `update` take it; `changes.notes` works on a whole Skylight series. New error code: `not_enough_stars`.
+
 ## [1.36.0] - 2026-12-22
 
 Built from two web app captures of lists and chores (2026-12-22). The library functions passed `scripts/library-household-live-check.mjs --list` on a real frame (2026-12-22), except changing a chore's person and monthly repeats, which it does not cover. The new MCP tools have not been run live.

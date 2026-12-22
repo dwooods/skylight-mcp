@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readBackPolicy } from "../src/api/endpoints/source-calendars.js";
 import { createSkylight, type Skylight } from "../src/lib.js";
+import { addDays } from "../src/utils/schedule.js";
 
 readBackPolicy.delayMs = 0;
 
@@ -15,6 +16,7 @@ type Call = { method: string; path: string; query: string; body: any };
 const SECRET = "SKYLIGHT-SAYS-person.one@example.com";
 
 let calls: Call[];
+let stars: Record<string, number>;
 let db: { lists: Rec[]; listItems: Record<string, Rec[]>; chores: Rec[]; rewards: Rec[]; items: Rec[]; nudges: Rec[]; categories: Rec[] };
 /** What happens to the next writes: "ok", a status, "lost" (written, then the connection drops), "dropped" (never written) or "ignored" (accepted, not stored). */
 let mode: "ok" | number | "lost" | "dropped" | "ignored";
@@ -120,9 +122,30 @@ function apply(method: string, path: string, query: URLSearchParams, body: any):
     return {};
   }
   if (method === "POST" && path === "/rewards") {
-    const made = body.category_ids.map((c: string) => ({ id: id(), type: "reward", attributes: { name: body.name, point_value: body.point_value, respawn_on_redemption: body.respawn_on_redemption }, relationships: cat(c) }));
+    const made = body.category_ids.map((c: string) => ({ id: id(), type: "reward", attributes: { name: body.name, point_value: body.point_value, respawn_on_redemption: body.respawn_on_redemption, description: body.description ?? null, emoji_icon: body.emoji_icon ?? null, redeemed_at: null }, relationships: cat(c) }));
     db.rewards.push(...made);
     return { data: made };
+  }
+  if (method === "PATCH" && path.startsWith("/rewards/")) {
+    // The app sends the whole form; a field left out would be lost.
+    const { category_id, ...form } = body;
+    const r = db.rewards.find((x) => x.id === path.split("/")[2])!;
+    r.attributes = { ...form, redeemed_at: null };
+    r.relationships = cat(category_id);
+    return { data: r };
+  }
+  if (method === "POST" && path === "/reward_points") {
+    for (const c of body.category_ids) stars[c] = (stars[c] ?? 0) + body.points;
+    return [];
+  }
+  if (method === "POST" && /^\/rewards\/\d+\/(un)?redeem$/.test(path)) {
+    if (body != null) throw new Error("the app sends no body here");
+    const r = db.rewards.find((x) => x.id === path.split("/")[2])!;
+    const undo = path.endsWith("unredeem");
+    r.attributes.redeemed_at = undo ? null : new Date().toISOString();
+    stars[r.relationships!.category.data.id] += (undo ? 1 : -1) * r.attributes.point_value;
+    if (!undo && r.attributes.respawn_on_redemption) db.rewards.push({ ...r, id: id(), attributes: { ...r.attributes, redeemed_at: null } });
+    return { data: r };
   }
   if (method === "POST" && path === "/task_box/items") {
     const made = { id: id(), type: "task_box_item", attributes: { ...body } };
@@ -139,8 +162,17 @@ function apply(method: string, path: string, query: URLSearchParams, body: any):
     return { data: made };
   }
   if (method === "PATCH" && path.startsWith("/nudges/")) {
-    const n = db.nudges.find((x) => x.id === path.split("/")[2])!;
+    const showings = db.nudges.filter((x) => x.id === path.split("/")[2]);
+    // Every showing of a repeating message shares one id; the form's time is the first one's.
+    if (body.rrule) {
+      for (const s of showings) s.attributes.body = body.body;
+      return { data: showings[0] };
+    }
+    const n = showings[0]!;
     n.attributes.body = body.body;
+    n.attributes.deliver_at = body.deliver_at;
+    n.attributes.all_profiles = body.all_profiles;
+    n.relationships!.categories = { data: (body.category_ids ?? []).map((c: string) => ({ type: "category", id: c })) };
     if (body.sender_category_id) n.relationships!.sender_category = { data: { type: "category", id: body.sender_category_id } };
     return { data: n };
   }
@@ -159,8 +191,9 @@ function read(path: string, q: URLSearchParams): unknown {
   if (path === "/lists") return { data: db.lists };
   if (/^\/lists\/\d+$/.test(path)) return { data: db.lists.find((l) => l.id === path.split("/")[2]), included: db.listItems[path.split("/")[2]!] };
   if (path === "/categories") return { data: db.categories };
-  if (path === "/rewards") return { data: db.rewards };
-  if (path === "/reward_points") return [{ category_id: 11, current_point_balance: 12, lifetime_points_earned: 40 }, { category_id: 13, current_point_balance: 0, lifetime_points_earned: 0 }];
+  // Seen live: without redeemed_at_min only open rewards are listed, with it only redeemed ones.
+  if (path === "/rewards") return { data: db.rewards.filter((r) => Boolean(r.attributes.redeemed_at) === q.has("redeemed_at_min")) };
+  if (path === "/reward_points") return [{ category_id: 11, current_point_balance: stars["11"], lifetime_points_earned: 40 }, { category_id: 13, current_point_balance: 0, lifetime_points_earned: 0 }];
   if (path === "/task_box/items") return { data: db.items };
   if (path === "/nudges") return { data: db.nudges.filter((n) => Date.parse(n.attributes.deliver_at) >= Date.parse(q.get("after")!) && Date.parse(n.attributes.deliver_at) <= Date.parse(q.get("before")!)) };
   if (path === "/meals/recipes/8") return { data: { id: "8", type: "meal_recipe", attributes: { summary: "Soup", description: "Boil.\nServe." }, relationships: { meal_category: { data: { id: "3", type: "meal_category" } } } } };
@@ -170,6 +203,7 @@ function read(path: string, q: URLSearchParams): unknown {
 
 beforeEach(() => {
   calls = [];
+  stars = { "11": 12 };
   mode = "ok";
   nextId = 900;
   failReads = null;
@@ -266,7 +300,7 @@ describe("library reads: rewards, stars, Task Box, messages, recipe text", () =>
       messages: await sky.messages.list({ from: today(), to: today() }),
       recipe: await sky.meals.recipe("8"),
     };
-    expect(all.rewards).toEqual([{ id: "21", title: "Movie night", points: 50, profile: "Alex", profileId: "11", respawns: true, version: expect.any(String) }]);
+    expect(all.rewards).toEqual([{ id: "21", title: "Movie night", points: 50, profile: "Alex", profileId: "11", respawns: true, description: null, emoji: null, redeemedAt: null, version: expect.any(String) }]);
     expect(all.balances).toEqual([{ profileId: "11", profile: "Alex", balance: 12, lifetime: 40 }, { profileId: "13", profile: "Calendar", balance: 0, lifetime: 0 }]);
     expect(all.items).toEqual([{ id: "31", title: "Feed the cat", emoji: "🐈", routine: false, points: null, version: expect.any(String) }]);
     expect(all.messages[1]).toMatchObject({ id: "42", toEveryone: false, profiles: ["Sam", "Calendar"], profileIds: ["12", "13"], from: "Alex", readAloud: true, recurring: true });
@@ -762,8 +796,8 @@ describe("messages.update", () => {
     expect(writes()).toHaveLength(1);
   });
 
-  it("refuses the shapes never captured: some people, some devices, repeating", async () => {
-    for (const over of [{ all_profiles: false }, { all_devices: false }, { recurring: true }, { rrule: "FREQ=DAILY" }]) {
+  it("refuses the shapes never captured: some devices, repeating", async () => {
+    for (const over of [{ all_devices: false }, { recurring: true }, { rrule: "FREQ=DAILY" }]) {
       db.nudges = [nudge("41", over)];
       const m = await first();
       expect((await fail(() => sky.messages.update({ id: m.id, version: m.version, text: "New" }))).code).toBe("unsupported");
@@ -775,5 +809,112 @@ describe("messages.update", () => {
     const m = await first();
     await sky.messages.update({ id: m.id, version: m.version, text: "Dinner at six" });
     expect(writes()).toEqual([]);
+  });
+});
+
+describe("messages: a set time, repeats, and messages far from today", () => {
+  const local = (days: number) => addDays(today(), days);
+
+  it("schedules at the asked local time and sends the app's weekly rule", async () => {
+    const sendAt = `${local(40)}T19:30`;
+    const input = { text: "Bins out", profileIds: ["12"], sendAt, repeatWeeklyUntil: local(54) };
+    expect((await sky.messages.previewCreate(input)).effect).toContain("3 times in all");
+    expect(writes()).toEqual([]);
+    const m = await sky.messages.create(input);
+    expect(m).toMatchObject({ text: "Bins out", profileIds: ["12"], recurring: true });
+    const sent = writes()[0]!.body;
+    expect(sent.deliver_at.slice(0, 16)).toBe(sendAt);
+    expect(sent.rrule).toMatch(/^FREQ=WEEKLY;INTERVAL=1;UNTIL=\d{8}T235959Z;WKST=SU;BYDAY=(SU|MO|TU|WE|TH|FR|SA)$/);
+    // Out of reach without its day, reachable with it.
+    expect((await fail(() => sky.messages.delete({ id: m.id, version: m.version }))).code).toBe("not_found");
+    expect(await sky.messages.delete({ id: m.id, version: m.version, date: local(40) })).toEqual({ deleted: true, id: m.id });
+  });
+
+  it("refuses a past, far-off or malformed time and a repeat that cannot repeat, before any write", async () => {
+    const at = `${local(3)}T09:00`;
+    const bad: Array<[object, string]> = [
+      [{ sendAt: `${local(-1)}T09:00` }, "invalid_time"],
+      [{ sendAt: `${local(400)}T09:00` }, "invalid_time"],
+      [{ sendAt: `${at}Z` }, "invalid_time"],
+      [{ repeatWeeklyUntil: local(30) }, "invalid_repeat"],
+      [{ sendAt: at, repeatWeeklyUntil: local(9) }, "invalid_repeat"],
+      [{ sendAt: at, repeatWeeklyUntil: "2027-02-30" }, "invalid_repeat"],
+    ];
+    for (const [extra, code] of bad) expect((await fail(() => sky.messages.create({ text: "x", ...extra }))).code, JSON.stringify(extra)).toBe(code);
+    expect(writes()).toEqual([]);
+  });
+
+  it("edits a message to one person without widening who sees it, and can move it", async () => {
+    db.nudges = [nudge("41", { all_profiles: false }, { categories: { data: [{ type: "category", id: "12" }] } })];
+    const m = (await sky.messages.list({ from: today(), to: today() }))[0]!;
+    const moved = await sky.messages.update({ id: m.id, version: m.version, text: "Moved", sendAt: `${local(5)}T08:00` });
+    expect(moved).toMatchObject({ text: "Moved", toEveryone: false, profileIds: ["12"] });
+    expect(writes()[0]!.body).toMatchObject({ all_profiles: false, category_ids: ["12"] });
+    expect(writes()[0]!.body.deliver_at.slice(0, 16)).toBe(`${local(5)}T08:00`);
+  });
+});
+
+describe("messages: editing a weekly one", () => {
+  const RULE = "FREQ=WEEKLY;INTERVAL=1;UNTIL=20991231T235959Z;WKST=SU;BYDAY=TU";
+  const at = (days: number) => `${addDays(today(), days)}T18:00:00.000Z`;
+  beforeEach(() => {
+    db.nudges = [-35, -28, -21, -14, -7, 0, 7].map((d) => nudge("41", { deliver_at: at(d), recurring: true, rrule: RULE }));
+  });
+
+  it("changes every showing, sending the first one's time and the rule back as it was", async () => {
+    const m = (await sky.messages.list({ from: addDays(today(), 7), to: addDays(today(), 7) }))[0]!;
+    const input = { id: m.id, version: m.version, date: addDays(today(), 7), text: "New" };
+    expect((await sky.messages.previewUpdate(input)).effect).toContain("every day it shows");
+    expect(writes()).toEqual([]);
+    expect(await sky.messages.update(input)).toMatchObject({ text: "New", recurring: true });
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0]!.body.rrule).toBe(RULE);
+    expect(Date.parse(writes()[0]!.body.deliver_at)).toBe(Date.parse(at(-35)));
+  });
+
+  it("does not move one", async () => {
+    const m = (await sky.messages.list({ from: today(), to: today() }))[0]!;
+    expect((await fail(() => sky.messages.update({ id: m.id, version: m.version, date: today(), text: "New", sendAt: `${addDays(today(), 3)}T09:00` }))).code).toBe("unsupported");
+    expect(writes()).toEqual([]);
+  });
+});
+
+describe("rewards: edit, redeem, undo, stars", () => {
+  const open = async () => (await sky.rewards.list())[0]!;
+  const pick = ({ id, version }: { id: string; version: string }) => ({ id, version });
+
+  it("update sends the whole form, so nothing left out of the change is lost", async () => {
+    Object.assign(db.rewards[0]!.attributes, { description: "With popcorn", emoji_icon: "🍿" });
+    const r = await open();
+    expect(await sky.rewards.update({ ...pick(r), points: 8 })).toMatchObject({ points: 8, title: "Movie night", description: "With popcorn", emoji: "🍿", respawns: true, profileId: "11" });
+    expect(writes()[0]).toMatchObject({ method: "PATCH", path: "/rewards/21", body: { name: "Movie night", description: "With popcorn", point_value: 8, emoji_icon: "🍿", respawn_on_redemption: true, category_id: "11" } });
+    expect((await fail(() => sky.rewards.update({ ...pick(r), points: 9 }))).code).toBe("stale");
+    expect((await fail(() => sky.rewards.update(pick(r)))).code).toBe("bad_input");
+    expect(writes()).toHaveLength(1);
+  });
+
+  it("redeem spends the owner's stars, refuses too few, and unredeem gives them back", async () => {
+    expect((await fail(async () => sky.rewards.redeem(pick(await open())))).code).toBe("not_enough_stars");
+    expect(writes()).toEqual([]);
+    db.rewards[0]!.attributes.point_value = 10;
+    const done = await sky.rewards.redeem(pick(await open()));
+    expect(done).toMatchObject({ id: "21", redeemedAt: expect.any(String) });
+    expect(stars["11"]).toBe(2);
+    // It renews under a new id, and the redeemed one is listed only when asked for.
+    expect((await open()).id).not.toBe("21");
+    expect((await sky.rewards.list({ redeemedSince: today() })).map((r) => r.id)).toEqual(["21"]);
+    expect(await sky.rewards.unredeem(pick(done))).toMatchObject({ id: "21", redeemedAt: null });
+    expect(stars["11"]).toBe(12);
+  });
+
+  it("adjustStars checks the balance it was given, so a retry cannot count twice", async () => {
+    const input = { profileId: "11", by: 3, balance: 12 };
+    expect((await sky.rewards.previewAdjustStars(input)).effect).toContain("12 now, 15 after");
+    expect(await sky.rewards.adjustStars(input)).toMatchObject({ profileId: "11", balance: 15 });
+    expect(writes()[0]).toMatchObject({ method: "POST", path: "/reward_points", body: { category_ids: ["11"], points: 3 } });
+    expect((await fail(() => sky.rewards.adjustStars(input))).code).toBe("stale");
+    expect((await fail(() => sky.rewards.adjustStars({ profileId: "11", by: -16, balance: 15 }))).code).toBe("not_enough_stars");
+    expect((await fail(() => sky.rewards.adjustStars({ profileId: "11", by: 0, balance: 15 }))).code).toBe("bad_input");
+    expect(writes()).toHaveLength(1);
   });
 });

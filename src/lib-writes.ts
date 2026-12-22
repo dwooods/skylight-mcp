@@ -42,6 +42,7 @@ export type WriteErrorCode =
   | "not_editable"
   | "scope_required"
   | "scope_not_allowed"
+  | "not_enough_stars"
   | "skylight_refused"
   | "outcome_unknown"
   | "not_confirmed"
@@ -116,6 +117,8 @@ export interface CreateEventInput {
    * which must include the start's weekday, else `invalid_repeat`).
    */
   repeat?: SeriesInput;
+  /** Show Skylight's countdown to it. One-off events with `calendar: "skylight"` only (else `unsupported`). */
+  countdown?: boolean;
 }
 
 /** Exactly what a create would write, in library terms. Times are as they will be sent (ISO with the frame's offset, or dates for all day). */
@@ -133,13 +136,14 @@ export interface CreatePreview {
   labels: string[];
   calendar: { id: string; label: string; kind: "skylight" | "google" };
   timezone: string;
+  countdown: boolean;
   /** For a series: the rule in words, its first dates, and months or years it skips. Null for a one-off. */
   repeat: { rule: string; first: string[]; skipped: string[]; last: string | null } | null;
   /** Things the person may not expect, e.g. months a monthly rule skips. Show them with the preview. */
   warnings: string[];
 }
 
-const CREATE_KEYS = new Set(["title", "start", "end", "allDay", "location", "notes", "profileIds", "labelIds", "calendar", "repeat"]);
+const CREATE_KEYS = new Set(["title", "start", "end", "allDay", "location", "notes", "profileIds", "labelIds", "calendar", "repeat", "countdown"]);
 const TITLE_MAX = 200;
 const LOCATION_MAX = 500;
 const NOTES_MAX = 5000;
@@ -261,6 +265,8 @@ async function planCreateInner(input: unknown, timeZone: string, labelsAsIs: boo
 
   if (raw.allDay !== undefined && typeof raw.allDay !== "boolean") throw writeError("bad_input", "allDay must be true or false.");
   const allDay = raw.allDay === true;
+  if (raw.countdown !== undefined && typeof raw.countdown !== "boolean") throw writeError("bad_input", "countdown must be true or false.");
+  const countdown = raw.countdown === true;
   if (typeof raw.start !== "string") throw writeError("invalid_time", "start is required.");
   if (raw.end !== undefined && typeof raw.end !== "string") throw writeError("invalid_time", "end must be text.");
 
@@ -312,6 +318,10 @@ async function planCreateInner(input: unknown, timeZone: string, labelsAsIs: boo
     throw writeError("bad_input", 'calendar is required: "skylight", or the id of a Google calendar from calendar.sources().');
   }
 
+  if (countdown && (raw.calendar !== "skylight" || series)) {
+    throw writeError("unsupported", 'A countdown is supported on a one-off event on Skylight\'s own calendar only (calendar: "skylight", no repeat).');
+  }
+
   // Fresh reads: a profile, label or calendar removed a minute ago must not be written to.
   const categories = await getCategories(false);
   const byId = new Map(categories.map((c) => [String(c.id), c]));
@@ -359,6 +369,7 @@ async function planCreateInner(input: unknown, timeZone: string, labelsAsIs: boo
     location: location ?? "",
     category_ids: categoryIds,
     ...(series ? { rrule: [series.rrule] } : {}),
+    ...(countdown ? { countdown_enabled: true } : {}),
     ...(target ? { calendar_id: target.calendarId, calendar_account_id: target.accountId } : {}),
   };
   const preview: CreatePreview = {
@@ -375,6 +386,7 @@ async function planCreateInner(input: unknown, timeZone: string, labelsAsIs: boo
     labels: labelIds.map((id) => name(byId.get(id)!)),
     calendar: target ? { id: target.id, label: target.label, kind: "google" } : { id: "skylight", label: "Skylight", kind: "skylight" },
     timezone: timeZone,
+    countdown,
     repeat: series ? { rule: series.rule, first: series.first, skipped: series.skipped, last: series.last } : null,
     warnings: series ? [...series.warnings] : [],
   };
@@ -467,6 +479,7 @@ function matchesPlan(event: CalendarEventResource, plan: CreatePlan, categoryIds
   }
   if (!sameText(a.location, plan.preview.location) || !sameText(a.description, plan.preview.notes)) return false;
   if (a.source !== plan.source) return false;
+  if (plan.preview.countdown && a.countdown_enabled !== true) return false;
   if (plan.freq !== null) {
     const rule = Array.isArray(a.rrule) ? a.rrule.join(";") : "";
     if (a.recurring !== true || !rule.includes(`FREQ=${plan.freq}`)) return false;
@@ -545,7 +558,7 @@ export function fnv(text: string, seed: number): string {
   return h.toString(16).padStart(8, "0");
 }
 
-/** The version of an event as read: changes when its title, times, all-day, location, notes, people, labels or rule change. */
+/** The version of an event as read: changes when its title, times, all-day, location, notes, people, labels, countdown or rule change. */
 export function eventVersion(event: CalendarEventResource, categoryIdsOf: (e: CalendarEventResource) => string[]): string {
   const a = event.attributes as Record<string, unknown>;
   const text = JSON.stringify([
@@ -559,6 +572,7 @@ export function eventVersion(event: CalendarEventResource, categoryIdsOf: (e: Ca
     [...categoryIdsOf(event)].sort(),
     Array.isArray(a.rrule) ? a.rrule.join("|") : "",
     a.master_event_id == null ? "" : String(a.master_event_id),
+    a.countdown_enabled === true,
   ]);
   return fnv(text, 0x811c9dc5) + fnv(text, 0x9747b28c);
 }
@@ -587,6 +601,8 @@ export interface UpdateEventInput extends EventRef {
     notes?: string;
     profileIds?: string[];
     labelIds?: string[];
+    /** Turn the countdown on or off. One-off events on Skylight's own calendar only. */
+    countdown?: boolean;
   };
 }
 
@@ -604,7 +620,7 @@ export interface UpdatePreview<T> {
   event: T;
   scope: "one" | "all" | null;
   /** The fields that will be written, in library terms (times as they will be sent). */
-  changes: { title?: string; start?: string; end?: string; allDay?: boolean; location?: string | null; notes?: string | null; profileIds?: string[]; labelIds?: string[] };
+  changes: { title?: string; start?: string; end?: string; allDay?: boolean; location?: string | null; notes?: string | null; profileIds?: string[]; labelIds?: string[]; countdown?: boolean };
   /** What the change reaches, in words. */
   effect: string;
   /** True when the event is on a Google calendar: the change reaches Google for everyone who shares it. */
@@ -623,7 +639,7 @@ export interface DeletePreview<T> {
 const REF_KEYS = ["id", "date", "version"];
 const UPDATE_KEYS = new Set([...REF_KEYS, "scope", "changes"]);
 const DELETE_KEYS = new Set([...REF_KEYS, "scope"]);
-const CHANGE_KEYS = new Set(["title", "start", "end", "allDay", "location", "notes", "profileIds", "labelIds"]);
+const CHANGE_KEYS = new Set(["title", "start", "end", "allDay", "location", "notes", "profileIds", "labelIds", "countdown"]);
 const EVENT_ID = /^\d+(-\d+)?$/;
 
 interface Found {
@@ -670,7 +686,7 @@ interface UpdatePlan {
   changes: UpdatePreview<unknown>["changes"];
   effect: string;
   /** What the read-back must see. */
-  expect: { title?: string; startMs?: number; endMs?: number; allDay?: boolean; location?: string | null; notes?: string | null; categoryIds: string[]; readDates: string[] };
+  expect: { title?: string; startMs?: number; endMs?: number; allDay?: boolean; location?: string | null; notes?: string | null; countdown?: boolean; categoryIds: string[]; readDates: string[] };
 }
 
 /** The one check behind previewUpdate and update. */
@@ -696,8 +712,10 @@ async function planUpdateInner(input: unknown, timeZone: string, categoryIdsOf: 
   if (found.kind === "series" && scope === null) throw writeError("scope_required", 'That is an occurrence of a repeating event: say scope "one" (only this one) or "all" (the whole series).');
   if (found.kind !== "series" && scope !== null) throw writeError("scope_not_allowed", "scope applies to an occurrence of a repeating event only.");
   if (found.kind === "series") {
-    const bad = ["allDay", "location", "notes"].filter((k) => c[k] !== undefined);
-    if (bad.length) throw writeError("unsupported", `On a repeating event only the title, people, labels and time of day can be changed here (${bad.join(", ")} on a series is not verified).`);
+    const bad = ["allDay", "location"].filter((k) => c[k] !== undefined);
+    // Captured 2026-12-22 for the whole series on Skylight's own calendar only.
+    if (c.notes !== undefined && (scope !== "all" || found.google)) throw writeError("unsupported", 'The notes of a repeating event can be changed only for the whole series (scope "all"), on Skylight\'s own calendar.');
+    if (bad.length) throw writeError("unsupported", `On a repeating event only the title, notes, people, labels and time of day can be changed here (${bad.join(", ")} on a series is not verified).`);
     if ((c.start === undefined) !== (c.end === undefined)) throw writeError("invalid_time", "To change a repeating event's time give both start and end.");
   }
 
@@ -772,6 +790,14 @@ async function planUpdateInner(input: unknown, timeZone: string, categoryIdsOf: 
     expect.notes = v;
   }
 
+  if (c.countdown !== undefined) {
+    if (typeof c.countdown !== "boolean") throw writeError("bad_input", "countdown must be true or false.");
+    if (found.google || found.kind !== "one-off") throw writeError("unsupported", "The countdown can be changed only on a one-off event on Skylight's own calendar.");
+    body.countdown_enabled = c.countdown;
+    changes.countdown = c.countdown;
+    expect.countdown = c.countdown;
+  }
+
   // People and labels: the app re-sends the whole set with every edit. Keep what is not being changed,
   // including the label Skylight puts on a Google calendar's events.
   const categories = await getCategories(false);
@@ -821,6 +847,7 @@ function matchesExpect(event: CalendarEventResource, expect: UpdatePlan["expect"
   if (expect.allDay !== undefined && (a.all_day === true) !== expect.allDay) return false;
   if (expect.location !== undefined && !sameText(a.location, expect.location)) return false;
   if (expect.notes !== undefined && !sameText(a.description, expect.notes)) return false;
+  if (expect.countdown !== undefined && (a.countdown_enabled === true) !== expect.countdown) return false;
   const stored = new Set(categoryIdsOf(event));
   return expect.categoryIds.every((id) => stored.has(id));
 }

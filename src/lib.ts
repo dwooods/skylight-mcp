@@ -119,6 +119,7 @@ export type {
   Weekday,
 } from "./lib-meal-writes.js";
 export type {
+  AdjustStarsInput,
   ChoreDto,
   ChoreRef,
   CreateChoreInput,
@@ -138,6 +139,7 @@ export type {
   ListItemDto,
   ListKind,
   MessageDto,
+  MessageRef,
   RewardDto,
   SetChoreDoneInput,
   StarBalanceDto,
@@ -146,6 +148,7 @@ export type {
   UpdateListInput,
   UpdateListItemInput,
   UpdateMessageInput,
+  UpdateRewardInput,
 } from "./lib-household.js";
 export type { SeriesInput } from "./utils/series.js";
 
@@ -204,6 +207,8 @@ export interface EventDto {
    */
   repeat: MealRepeat | OtherRepeat | null;
   editable: boolean;
+  /** Skylight shows a countdown to it. */
+  countdown: boolean;
   source: "skylight" | "google" | "feed" | "other";
   /** Fingerprint of the fields shown here (and notes and the rule). Pass it back with `id` and the date to update or delete; a changed event is refused as "stale". */
   version: string;
@@ -527,6 +532,7 @@ function toEvent(event: CalendarEventResource, categories: Map<string, CategoryR
     detached: a.master_event_id != null && a.master_event_id !== "",
     repeat: eventRepeat(a.rrule, a.recurring === true || a.recurring_config === true, a.starts_at, a.timezone, a.all_day === true),
     editable: a.editable !== false,
+    countdown: a.countdown_enabled === true,
     source,
     version: eventVersion(event, categoryIds),
   };

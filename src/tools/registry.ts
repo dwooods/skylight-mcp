@@ -82,6 +82,7 @@ export const TOOL_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   update_reward: "write",
   redeem_reward: "write",
   unredeem_reward: "write",
+  adjust_stars: "write",
   delete_reward: "destructive",
   // meals (Plus)
   get_meal_categories: "read",

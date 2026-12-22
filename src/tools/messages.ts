@@ -1,11 +1,12 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
-import { assertNudgeId, createNudge, deleteNudge, findNudge, getNudges, updateNudge, type NudgeResource } from "../api/endpoints/messages.js";
+import { assertNudgeId, createNudge, deleteNudge, findNudge, firstShowing, getNudges, parseSendAt, updateNudge, weeklyDates, type NudgeResource } from "../api/endpoints/messages.js";
 import { getCategories, resolveProfile, resolveProfileIds } from "../api/endpoints/categories.js";
+import { readBackUntil } from "../api/endpoints/source-calendars.js";
 import { getConfig } from "../config.js";
 import { parseDate, getDateOffset } from "../utils/dates.js";
-import { dateInZone, formatDay, formatTime } from "../utils/schedule.js";
+import { addDays, dateInZone, formatDay, formatTime } from "../utils/schedule.js";
 import { formatErrorForMcp } from "../utils/errors.js";
 
 export function registerMessageTools(server: McpServer): void {
@@ -60,11 +61,11 @@ Defaults to the last 7 days through the next 7 days. Max 31 days.`,
   );
   server.tool(
     "send_message",
-    `Post a message to the family frame now, on all devices. Shown to everyone unless "to" names profiles.
+    `Post a message to the family frame, on all devices: now, or at a set time with sendAt, and every
+week with repeatWeeklyUntil. Shown to everyone unless "to" names profiles.
 
-PERMANENT in practice: the Skylight app has no way to delete a message (delete_message
-is experimental), and it appears on the family frame for the whole
-household immediately.
+Without sendAt it appears on the family frame for the whole household immediately. The
+Skylight app has no way to delete a message; delete_message can.
 
 Two-step by design. Called without confirm it only previews and posts nothing.
 Show the user the exact text and get a clear yes, then call again with confirm: true.
@@ -77,9 +78,11 @@ Check get_messages first to avoid posting a duplicate.`,
       readAloud: z.boolean().optional().describe("Speak the message on the frame when delivered. Default false."),
       from: z.string().optional().describe("Optional sender profile name, e.g. a family member. Omit for no sender."),
       to: z.array(z.string()).optional().describe("Profile names to send to (see get_family_members), e.g. [\"Jordan\"]. Omit to send to everyone."),
+      sendAt: z.string().optional().describe("Show it at this time instead of now: local YYYY-MM-DDTHH:MM, up to a year ahead. A past time is refused."),
+      repeatWeeklyUntil: z.string().optional().describe("With sendAt: show it again every week on that weekday, up to and including this date (YYYY-MM-DD). Other repeats must be set in the Skylight app."),
       confirm: z.boolean().optional().describe("Must be true to actually post. Default false: preview only."),
     },
-    async ({ body, readAloud, from, to, confirm }) => {
+    async ({ body, readAloud, from, to, sendAt, repeatWeeklyUntil, confirm }) => {
       try {
         const text = body.trim();
         if (!text) throw new Error("Message is empty.");
@@ -88,18 +91,35 @@ Check get_messages first to avoid posting a duplicate.`,
         let senderCategoryId: string | undefined;
         if (from) senderCategoryId = (await resolveProfile(from)).id;
         const who = senderCategoryId ? ` from ${from}` : "";
+        const { timezone } = getConfig();
+        if (repeatWeeklyUntil !== undefined && sendAt === undefined) throw new Error("repeatWeeklyUntil needs sendAt, the first time the message shows.");
+        const deliverAt = sendAt === undefined ? undefined : parseSendAt(sendAt, timezone);
+        const days = deliverAt === undefined ? [] : repeatWeeklyUntil === undefined ? [dateInZone(deliverAt, timezone)] : weeklyDates(deliverAt, repeatWeeklyUntil, timezone);
+        const weekly = days.length > 1 ? ` and every week after that, ${days.length} times in all, the last on ${formatDay(days[days.length - 1]!)} ${days[days.length - 1]!.slice(0, 4)}` : "";
+        const when = deliverAt === undefined ? "" : ` on ${formatDay(days[0]!)} ${days[0]!.slice(0, 4)} at ${formatTime(deliverAt, timezone)}${weekly}`;
         if (confirm !== true) {
           return {
             content: [
               {
                 type: "text" as const,
-                text: `NOT SENT. Preview: would post to ${audience} on all devices${who}${readAloud ? ", read aloud" : ", silent"}: "${text}"\n\nDeleting a message afterwards is experimental. If the user approves this exact text, call send_message again with confirm: true.`,
+                text: `NOT SENT. Preview: would post to ${audience} on all devices${when || " right away"}${who}${readAloud ? ", read aloud" : ", silent"}: "${text}"\n\nIf the user approves this exact text, call send_message again with the same arguments and confirm: true.`,
               },
             ],
           };
         }
-        const sent = await createNudge({ body: text, readAloud: readAloud === true, senderCategoryId, recipientCategoryIds: recipients?.ids, timeZone: getConfig().timezone });
+        const sent = await createNudge({ body: text, readAloud: readAloud === true, senderCategoryId, recipientCategoryIds: recipients?.ids, deliverAt, repeatWeeklyUntil, timeZone: timezone });
         const id = sent?.id ? ` [message ID: ${sent.id}]` : "";
+        if (deliverAt !== undefined) {
+          // Read back the first month: this is what shows whether Skylight keeps the days that were asked for.
+          const end = [days[days.length - 1]!, addDays(days[0]!, 30)].sort()[0]!;
+          const expected = days.filter((d) => d <= end).join(", ");
+          const shown = await readBackUntil(
+            async () => (await getNudges(days[0]!, end, timezone)).filter((n) => String(n.id) === String(sent?.id)).map((n) => dateInZone(Date.parse(n.attributes.deliver_at ?? ""), timezone)).sort().join(", "),
+            (got) => got === expected
+          );
+          if (!shown.ok) throw new Error(`Skylight accepted the message${id}, but reading it back shows it on ${shown.value || "no day"} instead of ${expected}. Check get_messages before trying again.`);
+          return { content: [{ type: "text" as const, text: `Scheduled for ${audience}${when}${who}${readAloud ? " (read aloud)" : ""}: "${text}"${id}. Confirmed by reading it back${end < days[days.length - 1]! ? ` through ${end}` : ""}.` }] };
+        }
         return {
           content: [{ type: "text" as const, text: `Posted to the frame${recipients ? ` for ${audience}` : ""}${who}${readAloud ? " (read aloud)" : ""}: "${text}"${id}` }],
         };
@@ -110,29 +130,43 @@ Check get_messages first to avoid posting a duplicate.`,
   );
   server.tool(
     "update_message",
-    `Edit the text (and optionally the sender) of a message already on the frame.
+    `Edit the text (and optionally the sender or the delivery time) of a message on the frame.
 
-Only messages sent to everyone on all devices and not repeating can be edited;
-anything else must be edited in the Skylight app. Delivery time and read-aloud
-setting are kept. The edit is visible on the frame immediately. Get the message
-ID from get_messages (looks within 31 days either side of today).`,
+Only messages that show on all devices, once or weekly until a date, can be edited;
+anything else must be edited in the Skylight app. Editing a repeating message changes
+every showing, and it cannot be moved with sendAt. Recipients and the read-aloud setting are
+kept, and so is the delivery time unless sendAt is given. The edit is visible on the
+frame immediately. Get the message ID and its day from get_messages. Without date it
+looks within 31 days either side of today.`,
     {
       messageId: z.string().describe("Numeric message ID from get_messages."),
       body: z.string().min(1).max(300).describe("New message text, up to 300 characters."),
       from: z.string().optional().describe("Optional new sender profile name. Omit to keep the current sender."),
+      date: z.string().optional().describe("The day the message shows now (YYYY-MM-DD), needed when it is more than 31 days from today."),
+      sendAt: z.string().optional().describe("Move it to this time: local YYYY-MM-DDTHH:MM, in the future. Omit to keep the current time."),
     },
-    async ({ messageId, body, from }) => {
+    async ({ messageId, body, from, date, sendAt }) => {
       try {
         const id = assertNudgeId(messageId.trim());
         const text = body.trim();
         if (!text) throw new Error("Message is empty.");
         const { timezone } = getConfig();
-        const existing = await findNudge(id, timezone);
-        if (!existing) throw new Error(`No message with ID ${id} within 31 days of today.`);
+        const day = date === undefined ? undefined : parseDate(date, timezone);
+        const existing = await findNudge(id, timezone, day);
+        if (!existing) throw new Error(day ? `No message with ID ${id} on ${day}.` : `No message with ID ${id} within 31 days of today. If it is further off, give its date.`);
         let senderCategoryId: string | undefined;
         if (from) senderCategoryId = (await resolveProfile(from)).id;
-        await updateNudge({ existing, body: text, senderCategoryId, timeZone: timezone });
-        return { content: [{ type: "text" as const, text: `Updated message ${id}: "${text}"` }] };
+        const deliverAt = sendAt === undefined ? undefined : parseSendAt(sendAt, timezone);
+        const repeats = Boolean(existing.attributes.rrule);
+        await updateNudge({ existing: repeats ? await firstShowing(existing, timezone) : existing, body: text, senderCategoryId, deliverAt, timeZone: timezone });
+        if (repeats) {
+          const shown = dateInZone(Date.parse(existing.attributes.deliver_at ?? ""), timezone);
+          const back = await readBackUntil(() => findNudge(id, timezone, shown), (n) => n?.attributes.body === text);
+          if (!back.ok) throw new Error(`Skylight accepted the edit, but reading ${shown} back does not show it. Check get_messages before trying again.`);
+          return { content: [{ type: "text" as const, text: `Updated message ${id} on every day it shows: "${text}". Confirmed by reading ${shown} back.` }] };
+        }
+        const moved = deliverAt === undefined ? "" : `, now on ${dateInZone(deliverAt, timezone)} at ${formatTime(deliverAt, timezone)}`;
+        return { content: [{ type: "text" as const, text: `Updated message ${id}: "${text}"${moved}` }] };
       } catch (error) {
         return { content: [{ type: "text" as const, text: formatErrorForMcp(error) }], isError: true };
       }
@@ -140,39 +174,41 @@ ID from get_messages (looks within 31 days either side of today).`,
   );
   server.tool(
     "delete_message",
-    `EXPERIMENTAL: delete a message from the family frame.
+    `Delete a message from the family frame. A repeating message goes with all its repeats.
 
 The Skylight app has no delete button for messages. This calls the delete endpoint
-that other Skylight clients use; it is unverified on this account until tested, so a
-failure is expected to be reported plainly, not retried.
+that other Skylight clients use; if it fails, report that plainly and do not retry.
 
 Two-step. Without confirm it only previews which message would go. Show the user the
 text and get a clear yes before calling with confirm: true. After deleting it reads the
 message list back and reports whether the message is really gone. Get the ID from
-get_messages (looks within 31 days either side of today).`,
+get_messages. Without date it looks within 31 days either side of today.`,
     {
       messageId: z.string().describe("Numeric message ID from get_messages."),
+      date: z.string().optional().describe("The day the message shows (YYYY-MM-DD), needed when it is more than 31 days from today."),
       confirm: z.boolean().optional().describe("Must be true to actually delete. Default false: preview only."),
     },
-    async ({ messageId, confirm }) => {
+    async ({ messageId, date, confirm }) => {
       try {
         const id = assertNudgeId(messageId.trim());
         const { timezone } = getConfig();
-        const existing = await findNudge(id, timezone);
-        if (!existing) throw new Error(`No message with ID ${id} within 31 days of today.`);
+        const day = date === undefined ? undefined : parseDate(date, timezone);
+        const existing = await findNudge(id, timezone, day);
+        if (!existing) throw new Error(day ? `No message with ID ${id} on ${day}.` : `No message with ID ${id} within 31 days of today. If it is further off, give its date.`);
         const text = existing.attributes.body ?? "";
+        const shownAt = Date.parse(existing.attributes.deliver_at ?? "");
         if (confirm !== true) {
           return {
             content: [
               {
                 type: "text" as const,
-                text: `NOT DELETED. This would delete message ${id}: "${text}"${existing.attributes.recurring ? " (it repeats; the whole series would go)" : ""}.\n\nIf the user approves, call delete_message again with confirm: true.`,
+                text: `NOT DELETED. This would delete message ${id}${Number.isNaN(shownAt) ? "" : ` from ${dateInZone(shownAt, timezone)}`}: "${text}"${existing.attributes.recurring ? " (it repeats; the whole series would go)" : ""}.\n\nIf the user approves, call delete_message again with the same arguments and confirm: true.`,
               },
             ],
           };
         }
         await deleteNudge(existing);
-        const still = await findNudge(id, timezone);
+        const still = await findNudge(id, timezone, day);
         if (still) {
           throw new Error(`Skylight accepted the delete call but message ${id} is still listed. Do not assume it is gone; check the app.`);
         }

@@ -10,7 +10,12 @@ import {
   deleteReward,
   redeemReward,
   unredeemReward,
+  adjustRewardPoints,
+  assertRewardId,
+  rewardProfileId,
 } from "../api/endpoints/rewards.js";
+import { readBackUntil } from "../api/endpoints/source-calendars.js";
+import type { RewardResource } from "../api/types.js";
 import { resolveProfile, getCategories } from "../api/endpoints/categories.js";
 import { formatErrorForMcp } from "../utils/errors.js";
 import { formatAttribute } from "../utils/redact.js";
@@ -26,12 +31,14 @@ For family gamification - shows rewards that family members can earn.
 Use this to answer:
 - "What rewards can we redeem?"
 - "What can the kids earn?"
-- "Show available rewards"`,
+- "Show available rewards"
+
+Lists the rewards that can be redeemed now. With redeemedSince it lists the ones already redeemed since then instead.`,
     {
       redeemedSince: z
         .string()
         .optional()
-        .describe("Filter to rewards redeemed after this date (ISO datetime)"),
+        .describe("List the rewards redeemed after this date instead (ISO datetime)"),
     },
     async ({ redeemedSince }) => {
       try {
@@ -245,7 +252,9 @@ Returns: The updated reward details.`,
         if (emojiIcon !== undefined) updates.emojiIcon = emojiIcon;
         if (respawnOnRedemption !== undefined) updates.respawnOnRedemption = respawnOnRedemption;
 
-        const reward = await updateReward(rewardId, updates);
+        if (Object.keys(updates).length === 0) throw new Error("Nothing to change: give at least one new value.");
+
+        const reward = await updateReward(await openReward(assertRewardId(rewardId.trim())), updates);
 
         return {
           content: [
@@ -289,7 +298,7 @@ Note: This permanently removes the reward.`,
             content: [{ type: "text" as const, text: `Preview only, nothing deleted. Would permanently delete reward ${rewardId}. Call again with confirm: true after the user says yes.` }],
           };
         }
-        await deleteReward(rewardId);
+        await deleteReward(assertRewardId(rewardId.trim()));
         return {
           content: [
             {
@@ -310,7 +319,7 @@ Note: This permanently removes the reward.`,
   // redeem_reward tool
   server.tool(
     "redeem_reward",
-    `Redeem a reward using points (Plus subscription required).
+    `Redeem a reward using the stars of the person it belongs to (Plus subscription required).
 
 Use this when:
 - A family member wants to cash in points: "Redeem the screen time reward for Johnny"
@@ -318,27 +327,30 @@ Use this when:
 
 Parameters:
 - rewardId (required): ID of the reward to redeem (from get_rewards)
-- assignee: Family member redeeming the reward (uses their points)
+- assignee: the person redeeming it. Only a check: a reward belongs to one person, and nobody else's stars can pay for it.
 
-Returns: The redeemed reward details.`,
+Refused when the person has too few stars. A reward that renews comes back under a NEW id, so read get_rewards again before redeeming it a second time. unredeem_reward undoes it.
+
+Returns: The redeemed reward and the stars left.`,
     {
       rewardId: z.string().describe("ID of the reward to redeem"),
-      assignee: z.string().optional().describe("Family member redeeming the reward"),
+      assignee: z.string().optional().describe("The person the reward belongs to, as a check"),
     },
     async ({ rewardId, assignee }) => {
       try {
-        let categoryId: string | undefined;
-        if (assignee) categoryId = (await resolveProfile(assignee)).id;
-
-        const reward = await redeemReward(rewardId, categoryId);
-
+        const id = assertRewardId(rewardId.trim());
+        const wanted = assignee ? (await resolveProfile(assignee)).id : undefined;
+        const reward = await openReward(id);
+        const profile = rewardProfileId(reward);
+        const name = String(reward.attributes.name ?? id);
+        if (wanted !== undefined && profile !== wanted) throw new Error(`"${name}" is not ${assignee}'s reward. Nothing was redeemed.`);
+        const cost = Number(reward.attributes.point_value ?? 0);
+        const before = profile === null ? null : await balanceOf(profile);
+        if (before !== null && before < cost) throw new Error(`"${name}" costs ${stars(cost)} and there are only ${stars(before)}. Nothing was redeemed.`);
+        await redeemReward(id);
+        const renews = reward.attributes.respawn_on_redemption === true ? " It renews: get_rewards shows it again under a new ID." : "";
         return {
-          content: [
-            {
-              type: "text" as const,
-              text: `Redeemed reward (ID: ${reward.id})${assignee ? ` for ${assignee}` : ""}`,
-            },
-          ],
+          content: [{ type: "text" as const, text: `Redeemed "${name}" (ID: ${id})${assignee ? ` for ${assignee}` : ""} for ${stars(cost)}${before === null ? "" : `, ${stars(before - cost)} left`}.${renews}` }],
         };
       } catch (error) {
         return {
@@ -352,29 +364,28 @@ Returns: The redeemed reward details.`,
   // unredeem_reward tool
   server.tool(
     "unredeem_reward",
-    `Cancel a reward redemption (Plus subscription required).
+    `Undo a reward redemption from the last 30 days and give the stars back (Plus subscription required).
 
 Use this when:
 - A redemption was made by mistake
 - Undoing a reward claim
 
 Parameters:
-- rewardId (required): ID of the reward to unredeem
+- rewardId (required): ID of the redeemed reward (get_rewards with redeemedSince lists them)
 
-Returns: The unredeemed reward details.`,
+Returns: The reward that is open again.`,
     {
-      rewardId: z.string().describe("ID of the reward to unredeem"),
+      rewardId: z.string().describe("ID of the redeemed reward"),
     },
     async ({ rewardId }) => {
       try {
-        const reward = await unredeemReward(rewardId);
+        const id = assertRewardId(rewardId.trim());
+        const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
+        const reward = (await getRewards({ redeemedAtMin: since })).find((r) => String(r.id) === id);
+        if (!reward) throw new Error(`No reward with ID ${id} was redeemed in the last 30 days. Nothing was changed.`);
+        await unredeemReward(id);
         return {
-          content: [
-            {
-              type: "text" as const,
-              text: `Unredeemed reward (ID: ${reward.id})`,
-            },
-          ],
+          content: [{ type: "text" as const, text: `Undid the redemption of "${String(reward.attributes.name ?? id)}" (ID: ${id}); ${stars(Number(reward.attributes.point_value ?? 0))} went back.` }],
         };
       } catch (error) {
         return {
@@ -384,4 +395,59 @@ Returns: The unredeemed reward details.`,
       }
     }
   );
+
+  // adjust_stars tool
+  server.tool(
+    "adjust_stars",
+    `Give a family member stars, or take some away (Plus subscription required).
+
+Use this when:
+- "Give Johnny 2 stars for helping"
+- "Take a star off"
+
+Only when the user asked for it, for that person and that number. Each call counts: calling twice adds twice. If a call fails, read get_reward_points before trying again. A balance is never taken below zero. Taking stars away also lowers the lifetime total.
+
+Parameters:
+- assignee (required): the person's exact profile name
+- stars (required): how many to add, or a negative number to take away (-1000 to 1000)
+
+Returns: The balance before and after, read back from Skylight.`,
+    {
+      assignee: z.string().describe("Family member's exact profile name"),
+      stars: z.number().int().min(-1000).max(1000).describe("Stars to add; negative takes them away"),
+    },
+    async ({ assignee, stars: by }) => {
+      try {
+        if (by === 0) throw new Error("stars is 0, so there is nothing to change.");
+        const { id } = await resolveProfile(assignee);
+        const before = await balanceOf(id);
+        if (before === null) throw new Error(`Skylight shows no star balance for ${assignee}. Nothing was changed.`);
+        const after = before + by;
+        if (after < 0) throw new Error(`${assignee} has only ${stars(before)}. Nothing was changed.`);
+        await adjustRewardPoints(id, by);
+        const back = await readBackUntil(() => balanceOf(id), (b) => b === after);
+        if (!back.ok) throw new Error(`Skylight accepted the change, but ${assignee}'s balance reads ${back.value ?? "unknown"}, not ${after}. Check get_reward_points before trying again.`);
+        return { content: [{ type: "text" as const, text: `${by > 0 ? `Gave ${assignee} ${stars(by)}` : `Took ${stars(-by)} from ${assignee}`}. Balance ${before} before, ${after} now. Confirmed by reading it back.` }] };
+      } catch (error) {
+        return {
+          content: [{ type: "text" as const, text: formatErrorForMcp(error) }],
+          isError: true,
+        };
+      }
+    }
+  );
+}
+
+const stars = (n: number): string => `${n} star${n === 1 ? "" : "s"}`;
+
+/** A reward that can be redeemed or changed now. */
+async function openReward(id: string): Promise<RewardResource> {
+  const reward = (await getRewards()).find((r) => String(r.id) === id);
+  if (!reward) throw new Error(`No open reward with ID ${id}. A reward that renews gets a new ID each time it is redeemed: read get_rewards again. Nothing was changed.`);
+  return reward;
+}
+
+async function balanceOf(profileId: string): Promise<number | null> {
+  const row = (await getRewardPoints()).map(attributesOf).find((a) => String(a.category_id) === profileId);
+  return typeof row?.current_point_balance === "number" ? row.current_point_balance : null;
 }

@@ -135,13 +135,24 @@ describe("update_calendar_event on repeating events (scope)", () => {
 
   it.each([
     ["allDay", { allDay: true }],
-    ["description", { description: "bring water" }],
     ["location", { location: "Field 2" }],
   ])("refuses to change %s on a series (not verified), and sends no PUT", async (_f, extra) => {
     const s = stub([ev(SERIES_ID)]);
     const out = await call("update_calendar_event", { eventId: SERIES_ID, date, scope: "all", summary: "X", ...extra });
     expect(out.isError).toBe(true);
     expect(out.text).toContain("not verified");
+    expect(s.puts).toEqual([]);
+  });
+
+  it("changes the notes of a whole series on Skylight's own calendar, as captured 2026-12-22", async () => {
+    const s = stub([ev(SERIES_ID, { source: "skylight" })]);
+    expect((await call("update_calendar_event", { eventId: SERIES_ID, date, scope: "all", description: "bring water" })).isError).toBe(false);
+    expect(s.puts[0]!.body).toEqual({ category_ids: ["11", "13"], description: "bring water", apply_to: "all" });
+  });
+
+  it.each([["one day", "one", "skylight"], ["a Google series", "all", "google"]])("refuses to change the notes of %s, and sends no PUT", async (_f, scope, source) => {
+    const s = stub([ev(SERIES_ID, { source })]);
+    expect((await call("update_calendar_event", { eventId: SERIES_ID, date, scope, description: "bring water" })).isError).toBe(true);
     expect(s.puts).toEqual([]);
   });
 
