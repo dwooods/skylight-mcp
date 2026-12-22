@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.35.0] - 2026-12-22
+
 ### Added
 - Library: chores, rewards, Task Box and messages (asked for by David, 2026-12-22). Reads: `rewards.list`, `rewards.balances`, `taskBox.list`, `messages.list`, `meals.recipe`. Writes, each a preview/commit pair with a `version` check and a read-back: `chores.create`, `createRoutine`, `setDone` (one day of a repeating chore) and `delete`; `rewards.create` and `delete`; `taskBox.create` and `delete`; `messages.create`, `update` and `delete`. Only requests already captured or run live are used, so list writes, redeeming, editing chores and rewards, one-off chore completion and scheduled messages are still missing. Not yet run live through the library: `scripts/library-household-live-check.mjs` does that and undoes everything.
 - Library: `chores.list` items carry `version`. An email-shaped profile name on a chore now reads `Calendar`, as in `profiles.list`.
