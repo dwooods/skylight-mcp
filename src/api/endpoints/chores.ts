@@ -26,7 +26,6 @@ export interface GetChoresOptions {
   includeLate?: boolean;
   /** Shared "Up for Grabs" chores. The web app always asks for them; without this they are never returned. */
   includeUpForGrabs?: boolean;
-  filterLinkedToProfile?: boolean;
 }
 
 export interface GetChoresResult {
@@ -35,7 +34,10 @@ export interface GetChoresResult {
 }
 
 /**
- * Get chores for a date range
+ * Get chores for a date range, for everyone with a profile.
+ *
+ * `filter=linked_to_profile` is always sent, as the web app always sends it. Without it, chores made for a
+ * profile with no `selected_for_chore_chart` were saved and then missing from this list (live, 2026-12-22).
  */
 export async function getChores(options: GetChoresOptions = {}): Promise<GetChoresResult> {
   const client = getClient();
@@ -44,11 +46,8 @@ export async function getChores(options: GetChoresOptions = {}): Promise<GetChor
     before: options.before,
     include_late: options.includeLate,
     include_up_for_grabs: options.includeUpForGrabs,
+    filter: "linked_to_profile",
   };
-
-  if (options.filterLinkedToProfile) {
-    params.filter = "linked_to_profile";
-  }
 
   const response = await client.get<ChoresResponse>(
     "/api/frames/{frameId}/chores",

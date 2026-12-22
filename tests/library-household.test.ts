@@ -153,7 +153,9 @@ function apply(method: string, path: string, query: URLSearchParams, body: any):
 }
 
 function read(path: string, q: URLSearchParams): unknown {
-  if (path === "/chores") return { data: db.chores.filter((c) => c.attributes.start >= q.get("after")! && c.attributes.start <= q.get("before")!), included: db.categories };
+  // Seen live: without the app's filter, a profile with no chore-chart mark has its chores left out.
+  const listed = (c: Rec) => q.get("filter") === "linked_to_profile" || c.relationships?.category?.data?.id !== "14";
+  if (path === "/chores") return { data: db.chores.filter((c) => listed(c) && c.attributes.start >= q.get("after")! && c.attributes.start <= q.get("before")!), included: db.categories };
   if (path === "/lists") return { data: db.lists };
   if (/^\/lists\/\d+$/.test(path)) return { data: db.lists.find((l) => l.id === path.split("/")[2]), included: db.listItems[path.split("/")[2]!] };
   if (path === "/categories") return { data: db.categories };
@@ -181,7 +183,7 @@ beforeEach(() => {
     rewards: [{ id: "21", type: "reward", attributes: { name: "Movie night", point_value: 50, respawn_on_redemption: true }, relationships: cat("11") }],
     items: [{ id: "31", type: "task_box_item", attributes: { summary: "Feed the cat", emoji_icon: "🐈", routine: false, reward_points: null } }],
     nudges: [nudge("41")],
-    categories: [profile("11", "Alex"), profile("12", "Sam"), profile("13", "person.two@example.com"), profile("90", "Team", false)],
+    categories: [profile("11", "Alex"), profile("12", "Sam"), profile("13", "person.two@example.com"), profile("90", "Team", false), { id: "14", type: "category", attributes: { label: "Offchart", color: "#fff", linked_to_profile: true, selected_for_chore_chart: null } }],
   };
   vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
     const u = new URL(String(url));
@@ -353,6 +355,13 @@ describe("library creates", () => {
     ]) expect(await fail(call)).toMatchObject({ code: "unknown_profile", ids: ["90", "404"] });
     expect((await fail(() => sky.messages.create({ text: "x", fromProfileId: "90" }))).code).toBe("unknown_profile");
     expect(writes()).toEqual([]);
+  });
+
+  it("a chore for a profile without the chore-chart mark is listed, changed and deleted like any other", async () => {
+    const [c] = await sky.chores.create({ title: "Bake", date: day, profileIds: ["14"] });
+    expect(c!.profile).toBe("Offchart");
+    expect((await sky.chores.list({ date: day })).map((x) => x.id)).toContain(c!.id);
+    expect((await sky.chores.delete({ id: c!.id, date: day, version: c!.version })).deleted).toBe(true);
   });
 
   it("bad values are refused before any write", async () => {

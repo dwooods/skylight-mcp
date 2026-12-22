@@ -19,9 +19,14 @@ const sky = createSkylight({ frameId: cfg.frameId, timezone: cfg.timezone, crede
 const TITLE = "Live check, delete me";
 
 let failures = 0;
+// A write that did not show in a read: the clean-up only deletes what a read shows, so it may be left behind.
+let unseen = false;
 const check = (ok, text) => { if (!ok) failures++; console.log(`${ok ? "ok  " : "FAIL"} ${text}`); return ok; };
 const step = async (name, fn) => {
-  try { return await fn(); } catch (error) { check(false, `${name}: ${error?.name ?? "Error"} ${error?.code ?? ""} ${error?.status ?? ""}`); return undefined; }
+  try { return await fn(); } catch (error) { check(false, `${name}: ${error?.name ?? "Error"} ${error?.code ?? ""} ${error?.status ?? ""}`);
+    if (error?.code === "not_confirmed" || error?.code === "outcome_unknown") { unseen = true; }
+    return undefined;
+  }
 };
 const dateIn = (days) => new Date(Date.now() + days * 86_400_000).toLocaleDateString("en-CA", { timeZone: cfg.timezone });
 const date = dateIn(60);
@@ -169,5 +174,6 @@ await step("clean-up", async () => {
   check((await chores()).length === choresBefore, "the chore count is back to what it was");
 });
 
+if (unseen) console.log(`info a write could not be read back, so something titled "${TITLE}" may still be saved where the clean-up cannot see it`);
 console.log(failures === 0 ? "PASS" : `FAILED ${failures}`);
 process.exit(failures === 0 ? 0 : 1);
