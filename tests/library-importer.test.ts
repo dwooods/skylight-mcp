@@ -129,12 +129,12 @@ describe("library entry, from the importer's side (packed package)", () => {
       calendar: ["addFeed", "create", "delete", "events", "previewAddFeed", "previewCreate", "previewDelete", "previewRemoveFeed", "previewSetFeedPeople", "previewUpdate", "removeFeed", "setFeedPeople", "sources", "update"],
       profiles: ["list"],
       labels: ["list"],
-      chores: ["create", "createRoutine", "delete", "list", "previewCreate", "previewCreateRoutine", "previewDelete", "previewSetDone", "setDone"],
+      chores: ["create", "createRoutine", "delete", "list", "previewCreate", "previewCreateRoutine", "previewDelete", "previewSetDone", "previewSkip", "previewUpdate", "setDone", "skip", "update"],
       rewards: ["balances", "create", "delete", "list", "previewCreate", "previewDelete"],
       taskBox: ["create", "delete", "list", "previewCreate", "previewDelete"],
       messages: ["create", "delete", "list", "previewCreate", "previewDelete", "previewUpdate", "update"],
       meals: ["categories", "create", "delete", "previewCreate", "previewDelete", "previewUpdate", "recipe", "recipes", "sittings", "update"],
-      lists: ["items", "list"],
+      lists: ["create", "createItem", "items", "list", "previewCreate", "previewCreateItem", "previewUpdate", "previewUpdateItem", "update", "updateItem"],
     });
   });
 
@@ -173,7 +173,7 @@ describe("library entry, from the importer's side (packed package)", () => {
 
     const r = runImporter(`${make}
       const refused = [];
-      for (const call of [() => sky.lists.items("//evil.example/x"), () => sky.lists.items("5/../../x"), () => sky.meals.recipe("8/../../x"), () => sky.messages.list({ from: "https://evil.example", to: "2037-03-04" }), () => sky.rewards.delete({ id: "//evil.example", version: "x" }), () => sky.calendar.events({ from: "https://evil.example", to: "2037-03-04" }), () => sky.chores.list({ date: "2037-03-03?x=1" })]) {
+      for (const call of [() => sky.lists.items("//evil.example/x"), () => sky.lists.items("5/../../x"), () => sky.lists.createItem({ listId: "//evil.example/x", label: "x" }), () => sky.lists.update({ id: "5/../../x", version: "x", label: "x" }), () => sky.chores.update({ id: "7/../../x", date: "2037-03-03", version: "x", points: 1 }), () => sky.meals.recipe("8/../../x"), () => sky.messages.list({ from: "https://evil.example", to: "2037-03-04" }), () => sky.rewards.delete({ id: "//evil.example", version: "x" }), () => sky.calendar.events({ from: "https://evil.example", to: "2037-03-04" }), () => sky.chores.list({ date: "2037-03-03?x=1" })]) {
         try { await call(); } catch { refused.push(true); }
       }
       await sky.calendar.events({ from: "2037-03-03", to: "2037-03-04" });
@@ -194,7 +194,7 @@ describe("library entry, from the importer's side (packed package)", () => {
       await sky.rewards.create({ title: "x", points: 1, profileIds: ["11"] }).catch(() => {});
       await sky.messages.create({ text: "x" }).catch(() => {});
       return refused.length;`);
-    expect(r.out).toBe(7);
+    expect(r.out).toBe(10);
     expect(r.calls.length).toBeGreaterThan(15);
     expect(r.calls.filter((c) => c.method === "POST")).toHaveLength(2);
     for (const c of r.calls) {

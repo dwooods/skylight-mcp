@@ -26,7 +26,11 @@ async function call(name: string, args: Record<string, unknown>): Promise<{ text
 
 interface Seen { url: string; method: string; body: unknown }
 
-function stub(): Seen[] {
+const record = (id: string, over: Record<string, unknown> = {}) => ({ id, type: "chore", attributes: { summary: "Brush teeth", status: "pending", start: "2026-11-03", start_time: null, recurring: true, routine: false, reward_points: 1, ...over } });
+/** The four shapes an id can have. A repeating chore's first day has a plain id (seen live 2026-12-22): only `recurring` tells it from a one-off. */
+const CHORES = [record("100-2026-11-03-0600", { routine: true }), record("200"), record("300-2026-11-03"), record("555", { recurring: false })];
+
+function stub(chores: unknown[] = CHORES): Seen[] {
   const seen: Seen[] = [];
   vi.stubGlobal(
     "fetch",
@@ -35,6 +39,7 @@ function stub(): Seen[] {
       const method = init?.method ?? "GET";
       seen.push({ url: u, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
       if (method === "DELETE") return new Response(null, { status: 200 });
+      if (method === "GET" && u.includes("/chores")) return new Response(JSON.stringify({ data: chores }), { status: 200 });
       if (method === "PUT") {
         return new Response(
           JSON.stringify({ data: { id: "200", type: "chore", attributes: { summary: "Renamed", recurrence_set: ["RRULE:FREQ=WEEKLY;INTERVAL=1;WKST=SU;BYHOUR=20;BYDAY=MO,TU,WE,SA"] } } }),
@@ -97,9 +102,36 @@ describe("delete_chore on recurring chores", () => {
 
   it("refuses a scope on a one-off chore", async () => {
     const seen = stub();
-    const r = await call("delete_chore", { choreId: "555", scope: "all", confirm: true });
+    const r = await call("delete_chore", { choreId: "555", choreDate: "2026-11-03", scope: "all", confirm: true });
     expect(r.isError).toBe(true);
+    expect(r.text).toContain("does not repeat");
     expect(writes(seen)).toEqual([]);
+  });
+
+  it.each(["200", "300-2026-11-03"])("%s repeats, so it is never deleted without a scope", async (choreId) => {
+    const seen = stub();
+    const r = await call("delete_chore", { choreId, choreDate: "2026-11-03", confirm: true });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain('scope "one"');
+    expect(writes(seen)).toEqual([]);
+    await call("delete_chore", { choreId, choreDate: "2026-11-03", scope: "one", confirm: true });
+    expect(writes(seen)).toHaveLength(1);
+    expect(new URL(writes(seen)[0].url).pathname.endsWith(`/chores/${choreId}`)).toBe(true);
+    expect(new URL(writes(seen)[0].url).searchParams.get("apply_to")).toBe("one");
+  });
+
+  it("a one-off goes without apply_to, a routine refuses scope one, and an id that is not there deletes nothing", async () => {
+    const seen = stub();
+    expect((await call("delete_chore", { choreId: OCC, scope: "one", confirm: true })).isError).toBe(true);
+    expect((await call("delete_chore", { choreId: "404", confirm: true })).text).toContain("No chore with id");
+    expect(writes(seen)).toEqual([]);
+    await call("delete_chore", { choreId: "555", confirm: true });
+    expect(new URL(writes(seen)[0].url).search).toBe("");
+  });
+
+  it("says whether the day is gone, by series and day rather than by id", async () => {
+    stub();
+    expect((await call("delete_chore", { choreId: "200", scope: "all", confirm: true })).text).toContain("still listed");
   });
 });
 
@@ -130,11 +162,57 @@ describe("update_chore on recurring chores", () => {
 
   it("refuses fields that were never captured, and half a schedule", async () => {
     const seen = stub();
-    for (const args of [{ date: "2026-11-05" }, { assignee: "Jordan" }, { rewardPoints: 3 }, { days: ["MO"] }, { timeOfDay: "morning" }]) {
+    for (const args of [{ date: "2026-11-05" }, { assignee: "Jordan" }, { time: "9:00 AM" }, { days: ["MO"] }, { timeOfDay: "morning" }, {}]) {
       const r = await call("update_chore", { choreId: OCC, ...args });
       expect(r.isError).toBe(true);
     }
     expect(writes(seen)).toEqual([]);
+  });
+});
+
+describe("update_chore on the other kinds", () => {
+  it("a one-off sends title, stars and date flat, and says when the answer does not show them", async () => {
+    const seen = stub();
+    const r = await call("update_chore", { choreId: "555", summary: "Renamed", rewardPoints: 3, date: "2026-11-05" });
+    expect(writes(seen)[0].url).toContain("/chores/555");
+    expect(writes(seen)[0].body).toEqual({ summary: "Renamed", reward_points: 3, start: "2026-11-05" });
+    expect(r.text).toContain("does not show the new stars, date");
+  });
+
+  it("a repeating chore keeps its id's day, takes no schedule and no date", async () => {
+    const seen = stub();
+    for (const args of [{ date: "2026-11-05" }, { days: ["MO"], timeOfDay: "morning", acknowledgeReset: true }]) expect((await call("update_chore", { choreId: "200", ...args })).isError).toBe(true);
+    expect(writes(seen)).toEqual([]);
+    const r = await call("update_chore", { choreId: "300-2026-11-03", rewardPoints: 3 });
+    expect(writes(seen)[0].url).toContain("/chores/300-2026-11-03");
+    expect(writes(seen)[0].body).toEqual({ reward_points: 3 });
+    expect(r.text).toContain("Changed from 2026-11-03 on");
+  });
+});
+
+describe("skip_chore", () => {
+  it("previews, then sends the captured body", async () => {
+    const seen = stub();
+    expect((await call("skip_chore", { choreId: "300-2026-11-03" })).text).toContain("Preview only");
+    expect(writes(seen)).toEqual([]);
+    await call("skip_chore", { choreId: "300-2026-11-03", confirm: true });
+    expect(writes(seen)[0].url).toContain("/chores/300/completions");
+    expect(writes(seen)[0].body).toMatchObject({ status: "skipped", instance_date: "2026-11-03" });
+    expect(writes(seen)[0].body).not.toHaveProperty("instance_time");
+  });
+
+  it.each([OCC, "555"])("refuses %s, which is not a plain repeating chore", async (choreId) => {
+    const seen = stub();
+    expect((await call("skip_chore", { choreId, confirm: true })).isError).toBe(true);
+    expect(writes(seen)).toEqual([]);
+  });
+});
+
+describe("get_chores and skipped chores", () => {
+  it("a skipped chore is neither pending nor completed", async () => {
+    stub([record("200", { status: "skipped" })]);
+    for (const status of ["pending", "completed"]) expect((await call("get_chores", { date: "2026-11-03", status })).text).toContain("No ");
+    expect((await call("get_chores", { date: "2026-11-03", status: "all" })).text).toContain("skipped");
   });
 });
 

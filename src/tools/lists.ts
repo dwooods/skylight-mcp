@@ -11,6 +11,7 @@ import {
   deleteList,
   createListItem,
   updateListItem,
+  moveListItems,
   deleteListItem,
 } from "../api/endpoints/lists.js";
 import { formatErrorForMcp } from "../utils/errors.js";
@@ -29,16 +30,17 @@ type ListResolutionResult =
 async function resolveListId(
   listId?: string,
   listName?: string,
-  defaultToGrocery = false
+  defaultToGrocery = false,
+  exactName = false
 ): Promise<ListResolutionResult> {
   if (listId) {
     return { success: true, id: listId, name: listName ?? listId };
   }
 
   if (listName) {
-    const list = await findListByName(listName);
+    const list = await findListByName(listName, exactName);
     if (!list) {
-      return { success: false, error: `Could not find list "${listName}"` };
+      return { success: false, error: `Could not find a list named ${exactName ? "exactly " : ""}"${listName}". Use get_lists to see the names.` };
     }
     return { success: true, id: list.id, name: list.attributes.label };
   }
@@ -286,7 +288,7 @@ Returns: The created list details.`,
     {
       label: z.string().describe("Name of the list (e.g., 'Vacation Packing')"),
       kind: z.enum(["shopping", "to_do"]).describe("Type of list: 'shopping' or 'to_do'"),
-      color: z.string().optional().describe("Optional color for the list"),
+      color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().describe("Optional color, as #rrggbb"),
     },
     async ({ label, kind, color }) => {
       try {
@@ -327,14 +329,14 @@ Parameters:
 Returns: The updated list details.`,
     {
       listId: z.string().optional().describe("ID of the list to update"),
-      listName: z.string().optional().describe("Name of the list to update (alternative to listId)"),
+      listName: z.string().optional().describe("Name of the list to update (alternative to listId; the exact name)"),
       label: z.string().optional().describe("New name for the list"),
       kind: z.enum(["shopping", "to_do"]).optional().describe("New type for the list"),
-      color: z.string().nullable().optional().describe("New color for the list"),
+      color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().describe("New color, as #rrggbb"),
     },
     async ({ listId, listName, label, kind, color }) => {
       try {
-        const resolved = await resolveListId(listId, listName);
+        const resolved = await resolveListId(listId, listName, false, true);
         if (!resolved.success) {
           return {
             content: [{ type: "text" as const, text: resolved.error }],
@@ -342,12 +344,18 @@ Returns: The updated list details.`,
           };
         }
 
-        const updates: { label?: string; kind?: "shopping" | "to_do"; color?: string | null } = {};
+        const updates: { label?: string; kind?: "shopping" | "to_do"; color?: string } = {};
         if (label !== undefined) updates.label = label;
         if (kind !== undefined) updates.kind = kind;
         if (color !== undefined) updates.color = color;
 
-        const updated = await updateList(resolved.id, updates);
+        if (Object.keys(updates).length === 0) {
+          return { content: [{ type: "text" as const, text: "Nothing to change: give a label, kind or color." }], isError: true };
+        }
+
+        // Skylight takes the whole form, so start from the list as it is now.
+        const { list } = await getListWithItems(resolved.id);
+        const updated = await updateList(list, updates);
         return {
           content: [
             {
@@ -382,12 +390,12 @@ Parameters:
 Note: This permanently deletes the list and all its items.`,
     {
       listId: z.string().optional().describe("ID of the list to delete"),
-      listName: z.string().optional().describe("Name of the list to delete (alternative to listId)"),
+      listName: z.string().optional().describe("Name of the list to delete (alternative to listId; the exact name)"),
       confirm: z.boolean().optional().default(false).describe("Must be true to delete; otherwise only a preview is returned"),
     },
     async ({ listId, listName, confirm }) => {
       try {
-        const resolved = await resolveListId(listId, listName);
+        const resolved = await resolveListId(listId, listName, false, true);
         if (!resolved.success) {
           return {
             content: [{ type: "text" as const, text: resolved.error }],
@@ -502,21 +510,38 @@ Returns: The updated item details.`,
     },
     async ({ itemId, listId, label, status, section }) => {
       try {
-        const updates: { label?: string; status?: "pending" | "completed"; section?: string | null } = {};
+        const updates: { label?: string; status?: "pending" | "completed"; section?: null } = {};
         if (label !== undefined) updates.label = label;
         if (status !== undefined) updates.status = status;
-        if (section !== undefined) updates.section = section;
+        if (section === null) updates.section = null;
+        const moveTo = section?.trim();
+        if (moveTo === "") return { content: [{ type: "text" as const, text: "section cannot be empty; pass null to take the item out of its section. Nothing was changed." }], isError: true };
+        if (Object.keys(updates).length === 0 && moveTo === undefined) {
+          return { content: [{ type: "text" as const, text: "Nothing to change: give a label, status or section." }], isError: true };
+        }
 
-        const item = await updateListItem(listId, itemId, updates);
-        const statusText = status === "completed" ? " (marked complete)" : status === "pending" ? " (marked pending)" : "";
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: `Updated item: "${item.attributes.label}"${statusText}`,
-            },
-          ],
-        };
+        // Skylight takes the item's text, status and section together, so start from the item as it is now.
+        const current = (await getListWithItems(listId)).items.find((i) => String(i.id) === itemId);
+        if (!current) {
+          return { content: [{ type: "text" as const, text: `Item ${itemId} is not on list ${listId}. Use get_list_items for the ids. Nothing was changed.` }], isError: true };
+        }
+        const done: string[] = [];
+        if (Object.keys(updates).length > 0) {
+          const item = await updateListItem(listId, current, updates);
+          if (label !== undefined) done.push(`text is now "${item.attributes.label}"`);
+          if (status !== undefined) done.push(`marked ${item.attributes.status}`);
+          if (section === null) done.push("taken out of its section");
+        }
+        if (moveTo !== undefined) {
+          try {
+            await moveListItems(listId, [itemId], moveTo);
+          } catch (error) {
+            if (done.length === 0) throw error;
+            return { content: [{ type: "text" as const, text: `Updated item "${current.attributes.label}": ${done.join(", ")}. Moving it to "${moveTo}" then failed: ${formatErrorForMcp(error)}` }], isError: true };
+          }
+          done.push(`moved to "${moveTo}"`);
+        }
+        return { content: [{ type: "text" as const, text: `Updated item "${current.attributes.label}": ${done.join(", ")}.` }] };
       } catch (error) {
         return {
           content: [{ type: "text" as const, text: formatErrorForMcp(error) }],

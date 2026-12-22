@@ -44,7 +44,8 @@ export interface ChoreAttributes {
   is_future: boolean | null;
   recurring: boolean;
   recurring_until: string | null;
-  recurrence_set: string | null;
+  recurrence_set: string[] | null;
+  description?: string | null;
   reward_points: number | null;
   emoji_icon: string | null;
   routine: boolean | null;
@@ -71,6 +72,8 @@ export interface ListAttributes {
   color: string | null;
   kind: "shopping" | "to_do";
   default_grocery_list: boolean;
+  hide_on_device?: boolean;
+  draft?: boolean;
 }
 
 export interface ListRelationships {
@@ -221,50 +224,21 @@ export interface CreateTaskBoxItemRequest {
   reward_points: number | null;
 }
 
-// List request types
-export interface CreateListRequest {
-  data: {
-    type: "list";
-    attributes: {
-      label: string;
-      kind: "shopping" | "to_do";
-      color?: string | null;
-    };
-  };
+/** Flat, as the web app sends it (captured 2026-12-22). Create and update both send the whole form. */
+export interface ListForm {
+  label: string;
+  color: string | null;
+  kind: "shopping" | "to_do";
+  default_grocery_list: boolean;
+  hide_on_device: boolean;
+  draft: boolean;
 }
 
-export interface UpdateListRequest {
-  data: {
-    type: "list";
-    attributes: Partial<{
-      label: string;
-      kind: "shopping" | "to_do";
-      color: string | null;
-    }>;
-  };
-}
-
-// List item request types
-export interface CreateListItemRequest {
-  data: {
-    type: "list_item";
-    attributes: {
-      label: string;
-      section?: string | null;
-    };
-  };
-}
-
-export interface UpdateListItemRequest {
-  data: {
-    type: "list_item";
-    attributes: Partial<{
-      label: string;
-      status: "pending" | "completed";
-      section: string | null;
-      position: number | null;
-    }>;
-  };
+/** Flat; an update always sends all three (captured 2026-12-22). */
+export interface ListItemForm {
+  label: string;
+  status: "pending" | "completed";
+  section: string | null;
 }
 
 export type ListItemResponse = JsonApiResponse<ListItemResource>;
@@ -302,15 +276,6 @@ export interface UpdateCalendarEventRequest {
 }
 
 export type CalendarEventResponse = JsonApiResponse<CalendarEventResource>;
-
-// Chore update request type
-export interface UpdateChoreRequest {
-  data: {
-    type: "chore";
-    attributes: Partial<ChoreAttributes>;
-    relationships?: ChoreRelationships;
-  };
-}
 
 // Reward request types
 export interface CreateRewardRequest {

@@ -1,11 +1,12 @@
-// Live check of the library's chores, rewards, Task Box and message functions against your own frame.
+// Live check of the library's chores, lists, rewards, Task Box and message functions against your own frame.
 // Run from the clone after `npm run build`:
 //   node scripts/library-household-live-check.mjs              everything except messages
 //   node scripts/library-household-live-check.mjs --message    also sends one message, which SHOWS ON EVERY DEVICE
 //
-// WRITES, each read back, all undone by the end: one chore and one weekly routine about 60 days ahead (one day of
-// the routine is marked done, then not done), one reward and one Task Box template, all for the first profile and
+// WRITES, each read back, all undone by the end: chores about 60 days ahead (a one-off, an Up for Grabs, a
+// daily one with an end and a weekly routine; days are marked done and not done, edited and skipped), one reward and one Task Box template, all for the first profile and
 // all titled "Live check, delete me". Nothing that was there before is changed.
+// With --list it also makes a list of that name with one item. The library cannot delete lists yet, so you delete that one in the app.
 // Uses the stored sign-in (macOS Keychain) and the settings file written by `init`.
 // Prints pass/fail, counts and error codes only: no id, name or text of yours, so the output is safe to paste.
 import { createSkylight } from "../dist/lib.js";
@@ -40,9 +41,45 @@ const choresBefore = (await chores()).length;
 await step("one-off chore", async () => {
   const [c] = await sky.chores.create({ title: TITLE, date, time: "17:30", profileIds, points: 2 });
   check(c.date === date && c.points === 2 && c.profile === profile.label, "chores.create stored the date, stars and person");
+  let now = await sky.chores.setDone({ id: c.id, date, version: c.version, done: true });
+  check(now.done && now.id === c.id, "chores.setDone marked a one-off done");
+  now = await sky.chores.setDone({ id: c.id, date, version: now.version, done: false });
+  now = await sky.chores.update({ id: c.id, date, version: now.version, points: 3, newDate: dateIn(61) });
+  check(now.id === c.id && now.points === 3 && now.date === dateIn(61), "chores.update moved a one-off and changed its stars");
+  now = await sky.chores.update({ id: c.id, date: now.date, version: now.version, newDate: date });
   const code = await sky.chores.delete({ id: c.id, date, version: "0" }).then(() => "deleted", (e) => e.code);
   check(code === "stale", `a wrong version is refused as stale (got ${code})`);
-  if (code !== "deleted") check((await sky.chores.delete({ id: c.id, date, version: c.version })).deleted, "chores.delete read back gone");
+  if (code !== "deleted") check((await sky.chores.delete({ id: c.id, date, version: now.version })).deleted, "chores.delete read back gone");
+});
+
+await step("Up for Grabs", async () => {
+  const [c] = await sky.chores.create({ title: TITLE, date, upForGrabs: true, description: "Live check", emoji: "🧪" });
+  check(c.upForGrabs && c.profile === null && c.description === "Live check" && c.emoji === "🧪", "chores.create stored an Up for Grabs chore with notes and an emoji");
+  check((await sky.chores.delete({ id: c.id, date, version: c.version })).deleted, "it was deleted");
+});
+
+await step("daily chore", async () => {
+  // Days 60 to 63. The last day is the one that proves the end date is not off by one.
+  const days = async () => (await mine()).map((c) => c.date).sort().join(" ");
+  const [first] = await sky.chores.create({ title: TITLE, date, profileIds, points: 1, repeat: { every: "day", until: dateIn(63) } });
+  check(first.recurring && (await days()) === [60, 61, 62, 63].map(dateIn).join(" "), "a daily chore falls on its first to its last day, and no later");
+  const refused = await sky.chores.delete({ id: first.id, date, version: first.version }).then(() => "deleted", (e) => e.code);
+  check(refused === "scope_required", `the first day is not deleted without a scope (got ${refused})`);
+  if (refused === "deleted") return;
+  const skipped = await sky.chores.skip({ id: first.id, date, version: first.version });
+  check(skipped.skipped, "chores.skip skipped one day");
+  const on = async (day) => (await mine()).find((c) => c.date === day);
+  const third = await on(dateIn(62));
+  const edited = await sky.chores.update({ id: third.id, date: third.date, version: third.version, points: 4 });
+  check(edited.points === 4 && (await on(dateIn(61)))?.points === 1 && (await on(dateIn(63)))?.points === 4, "chores.update changed that day and later ones, and no earlier one");
+  const last = await on(dateIn(63));
+  await sky.chores.delete({ id: last.id, date: last.date, version: last.version, scope: "one" });
+  check((await days()) === [60, 61, 62].map(dateIn).join(" "), "scope one deleted that day only");
+  for (const day of [62, 60]) {
+    const c = await on(dateIn(day));
+    if (c) await sky.chores.delete({ id: c.id, date: c.date, version: c.version, scope: "all" });
+  }
+  check((await mine()).length === 0, "scope all deleted both halves of the series");
 });
 
 await step("routine", async () => {
@@ -79,6 +116,20 @@ await step("reads", async () => {
   else console.log("info no recipes on this frame, so meals.recipe was not checked");
 });
 
+if (process.argv.includes("--list")) {
+  await step("list", async () => {
+    let l = await sky.lists.create({ label: TITLE, kind: "to_do" });
+    l = await sky.lists.update({ id: l.id, version: l.version, color: "#2178af" });
+    check(l.label === TITLE && l.kind === "to_do" && l.color?.toLowerCase() === "#2178af", "lists.update changed the color and kept the rest");
+    let i = await sky.lists.createItem({ listId: l.id, label: "One" });
+    i = await sky.lists.updateItem({ listId: l.id, id: i.id, version: i.version, label: "Two", done: true });
+    check(i.done && i.label === "Two", "lists.updateItem renamed and checked off");
+    i = await sky.lists.updateItem({ listId: l.id, id: i.id, version: i.version, section: "Live check" });
+    check(i.done && i.section === "Live check", "lists.updateItem moved it to a section");
+    console.log(`info delete the list "${TITLE}" in the Skylight app`);
+  });
+} else console.log("info lists were not written; add --list to check them (you delete the test list in the app afterwards)");
+
 if (process.argv.includes("--message")) {
   await step("message", async () => {
     const m = await sky.messages.create({ text: TITLE });
@@ -91,12 +142,10 @@ if (process.argv.includes("--message")) {
 
 // Whatever a failed step left behind, by the one title this script uses (checked absent at the start).
 await step("clean-up", async () => {
-  const seen = new Set();
-  for (const c of await mine()) {
-    const series = c.id.split("-")[0];
-    if (seen.has(series)) continue;
-    seen.add(series);
-    await sky.chores.delete({ id: c.id, date: c.date, version: c.version, ...(c.id.includes("-") ? { scope: "all" } : {}) });
+  // One at a time with a fresh read: a series goes in one delete, and an edited one is two series.
+  for (let left = await mine(), tries = 0; left.length && tries < 10; left = await mine(), tries++) {
+    const c = left[0];
+    await sky.chores.delete({ id: c.id, date: c.date, version: c.version, ...(c.recurring ? { scope: "all" } : {}) });
   }
   for (const r of await sky.rewards.list()) if (r.title === TITLE) await sky.rewards.delete({ id: r.id, version: r.version });
   for (const t of await sky.taskBox.list()) if (t.title === TITLE) await sky.taskBox.delete({ id: t.id, version: t.version });

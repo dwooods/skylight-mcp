@@ -30,6 +30,7 @@ function stub(): Array<{ url: string; method: string }> {
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       seen.push({ url: String(url), method: init?.method ?? "GET" });
+      if (String(url).includes("/chores?")) return new Response(JSON.stringify({ data: [{ id: "100", type: "chore", attributes: { summary: "Dishes", status: "pending", start: "2026-11-03", recurring: false } }] }), { status: 200 });
       return new Response(JSON.stringify({ data: [] }), { status: 200 });
     })
   );

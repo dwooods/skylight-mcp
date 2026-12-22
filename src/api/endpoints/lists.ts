@@ -4,10 +4,8 @@ import type {
   ListResponse,
   ListResource,
   ListItemResource,
-  CreateListRequest,
-  UpdateListRequest,
-  CreateListItemRequest,
-  UpdateListItemRequest,
+  ListForm,
+  ListItemForm,
   ListItemResponse,
 } from "../types.js";
 
@@ -41,12 +39,13 @@ export async function getListWithItems(listId: string): Promise<GetListWithItems
 }
 
 /**
- * Find a list by name (case-insensitive)
+ * Find a list by name (case-insensitive): the exact name, else, unless `exact` is set, the first that contains it.
  */
-export async function findListByName(name: string): Promise<ListResource | undefined> {
+export async function findListByName(name: string, exact = false): Promise<ListResource | undefined> {
   const lists = await getLists();
-  const lowerName = name.toLowerCase();
-  return lists.find((list) => list.attributes.label.toLowerCase().includes(lowerName));
+  const wanted = name.trim().toLowerCase();
+  const same = lists.find((list) => list.attributes.label.trim().toLowerCase() === wanted);
+  return same ?? (exact ? undefined : lists.find((list) => list.attributes.label.toLowerCase().includes(wanted)));
 }
 
 /**
@@ -67,48 +66,30 @@ export async function findListByType(
   return filtered[0];
 }
 
-/**
- * Create a new list
- */
-export async function createList(
-  label: string,
-  kind: "shopping" | "to_do",
-  color?: string
-): Promise<ListResource> {
-  const client = getClient();
-  const request: CreateListRequest = {
-    data: {
-      type: "list",
-      attributes: {
-        label,
-        kind,
-        color: color ?? null,
-      },
-    },
-  };
-  const response = await client.post<ListResponse>("/api/frames/{frameId}/lists", request);
-  return response.data;
+/** The color the web app gives a new list when none is picked. */
+export const DEFAULT_LIST_COLOR = "#00526d";
+
+/** Create a list: `POST /lists` with the app's whole form, flat. */
+export async function createList(label: string, kind: "shopping" | "to_do", color?: string): Promise<ListResource> {
+  const body: ListForm = { label, color: color ?? DEFAULT_LIST_COLOR, kind, default_grocery_list: false, hide_on_device: false, draft: false };
+  return (await getClient().post<ListResponse>("/api/frames/{frameId}/lists", body)).data;
 }
 
-/**
- * Update an existing list
- */
-export async function updateList(
-  listId: string,
-  updates: { label?: string; kind?: "shopping" | "to_do"; color?: string | null }
-): Promise<ListResource> {
-  const client = getClient();
-  const request: UpdateListRequest = {
-    data: {
-      type: "list",
-      attributes: updates,
-    },
+export type ListChanges = Partial<Pick<ListForm, "label" | "kind" | "color">>;
+
+/** Update a list. The app sends the whole form back, so what is not being changed comes from `current`. */
+export async function updateList(current: ListResource, changes: ListChanges): Promise<ListResource> {
+  const a = current.attributes;
+  const body: ListForm = {
+    label: a.label,
+    color: a.color,
+    kind: a.kind,
+    hide_on_device: a.hide_on_device ?? false,
+    draft: a.draft ?? false,
+    default_grocery_list: a.default_grocery_list ?? false,
+    ...changes,
   };
-  const response = await client.request<ListResponse>(`/api/frames/{frameId}/lists/${listId}`, {
-    method: "PUT",
-    body: request,
-  });
-  return response.data;
+  return (await getClient().request<ListResponse>(`/api/frames/{frameId}/lists/${current.id}`, { method: "PUT", body })).data;
 }
 
 /**
@@ -119,51 +100,25 @@ export async function deleteList(listId: string): Promise<void> {
   await client.request(`/api/frames/{frameId}/lists/${listId}`, { method: "DELETE" });
 }
 
-/**
- * Create a new list item
- */
-export async function createListItem(
-  listId: string,
-  label: string,
-  section?: string
-): Promise<ListItemResource> {
-  const client = getClient();
-  const request: CreateListItemRequest = {
-    data: {
-      type: "list_item",
-      attributes: {
-        label,
-        section: section ?? null,
-      },
-    },
-  };
-  const response = await client.post<ListItemResponse>(
-    `/api/frames/{frameId}/lists/${listId}/list_items`,
-    request
-  );
-  return response.data;
+/** Add an item: `POST /lists/{id}/list_items`, flat. */
+export async function createListItem(listId: string, label: string, section?: string): Promise<ListItemResource> {
+  const body = { label, section: section ?? null };
+  return (await getClient().post<ListItemResponse>(`/api/frames/{frameId}/lists/${listId}/list_items`, body)).data;
 }
 
-/**
- * Update a list item
- */
-export async function updateListItem(
-  listId: string,
-  itemId: string,
-  updates: { label?: string; status?: "pending" | "completed"; section?: string | null }
-): Promise<ListItemResource> {
-  const client = getClient();
-  const request: UpdateListItemRequest = {
-    data: {
-      type: "list_item",
-      attributes: updates,
-    },
-  };
-  const response = await client.request<ListItemResponse>(
-    `/api/frames/{frameId}/lists/${listId}/list_items/${itemId}`,
-    { method: "PUT", body: request }
-  );
-  return response.data;
+/** Check off, uncheck, rename, or take out of a section. The app always sends all three fields, so the rest comes from `current`. */
+export async function updateListItem(listId: string, current: ListItemResource, changes: Partial<ListItemForm>): Promise<ListItemResource> {
+  const a = current.attributes;
+  const body: ListItemForm = { label: a.label, status: a.status, section: a.section ?? null, ...changes };
+  return (await getClient().request<ListItemResponse>(`/api/frames/{frameId}/lists/${listId}/list_items/${current.id}`, { method: "PUT", body })).data;
+}
+
+/** Move items into a section, which is created if the list has none by that name. The app's own request for a move. */
+export async function moveListItems(listId: string, itemIds: string[], section: string): Promise<void> {
+  await getClient().request(`/api/frames/{frameId}/lists/${listId}/list_items/bulk_update_section`, {
+    method: "PUT",
+    body: { item_ids: itemIds, section },
+  });
 }
 
 /**

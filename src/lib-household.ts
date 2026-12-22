@@ -1,9 +1,10 @@
 /**
- * Chores, rewards, the Task Box and messages for the library entry (experimental): their DTOs and writes.
+ * Chores, lists, rewards, the Task Box and messages for the library entry (experimental): their DTOs and writes.
  *
  * Only requests captured from the Skylight web app, or run live by this project, are used here. Left out on
- * purpose until captured: marking a one-off chore done, editing chores and rewards, redeeming, editing
- * Task Box templates, every list write, and scheduled, repeating or per-device messages.
+ * purpose until captured: a chore's time or person, undoing a skip, taking an Up for Grabs chore, deleting
+ * lists and items, editing rewards, redeeming, editing Task Box templates, and scheduled, repeating or
+ * per-device messages.
  *
  * Same contract as the other library writes (src/lib-writes.ts): a preview and a commit with identical
  * arguments that run one plan against fresh reads, a `version` check on anything that already exists, a
@@ -12,25 +13,31 @@
 
 import { getCategories } from "./api/endpoints/categories.js";
 import {
+  buildChoreRepeat,
   buildWeeklyRule,
-  completeChoreOccurrence,
+  choreInstance,
   createChore,
   createRoutine,
   deleteChore,
-  deleteChoreOccurrence,
   getChores,
   isChoreDone,
+  isChoreSkipped,
   parseOccurrenceId,
+  setChoreStatus,
+  updateChore,
   WEEK_DAYS,
+  type ChoreChanges,
+  type ChoreInstance,
   type TimeOfDay,
   type WeekDay,
 } from "./api/endpoints/chores.js";
+import { createList, createListItem, getLists, getListWithItems, moveListItems, updateList, updateListItem, type ListChanges } from "./api/endpoints/lists.js";
 import { createNudge, deleteNudge, findNudge, getNudges, updateNudge, type NudgeResource } from "./api/endpoints/messages.js";
 import { createReward, deleteReward, getRewardPoints, getRewards } from "./api/endpoints/rewards.js";
 import { attributesOf } from "./api/endpoints/shape.js";
 import { readBackUntil } from "./api/endpoints/source-calendars.js";
 import { createTaskBoxItem, deleteTaskBoxItem, listTaskBoxItems } from "./api/endpoints/taskbox.js";
-import type { CategoryResource, ChoreResource, RewardResource, TaskBoxItemResource } from "./api/types.js";
+import type { CategoryResource, ChoreResource, ListItemForm, ListItemResource, ListResource, RewardResource, TaskBoxItemResource } from "./api/types.js";
 import { ids, noUnknown, obj, realDate, sameText, title } from "./lib-meal-writes.js";
 import { afterWrite, asRead, fnv, mapWriteFailure, settleUnknown, writeError } from "./lib-writes.js";
 import { getTodayDate } from "./utils/dates.js";
@@ -46,12 +53,35 @@ export interface ChoreDto {
   time: string | null;
   status: string;
   done: boolean;
+  /** Skipped for that day: not done, and not due either. */
+  skipped: boolean;
   profile: string | null;
   upForGrabs: boolean;
   routine: boolean;
+  /** True for every day of a repeating chore, its first included. The id's shape does not tell you this. */
   recurring: boolean;
   points: number | null;
+  /** Longer notes, exactly as stored. */
+  description: string | null;
+  emoji: string | null;
   /** Fingerprint of the fields shown here. Pass it back with `id` and `date` to change or delete the chore; a changed one is refused as "stale". */
+  version: string;
+}
+
+export interface ListDto {
+  id: string;
+  label: string;
+  kind: string;
+  color: string | null;
+  /** Fingerprint of the fields shown here, for `lists.update`. Items are not part of it. */
+  version: string;
+}
+
+export interface ListItemDto {
+  id: string;
+  label: string;
+  done: boolean;
+  section: string | null;
   version: string;
 }
 
@@ -110,11 +140,20 @@ export interface CreateChoreInput {
   date: string;
   /** HH:MM, 24-hour, in the frame's time zone. */
   time?: string;
-  /** Ids from `profiles.list()`, at least one. Skylight makes one chore for each. */
-  profileIds: string[];
+  /** Ids from `profiles.list()`, at least one unless `upForGrabs`. Skylight makes one chore for each. */
+  profileIds?: string[];
+  /** A one-off chore that anyone can take. Give this or `profileIds`, not both. */
+  upForGrabs?: boolean;
   /** Stars for doing it, 1 to 1000. */
   points?: number;
   emoji?: string;
+  /** Longer notes, up to 2000 characters. */
+  description?: string;
+  /**
+   * Repeat it every day, or every month on `date`'s day of the month (a month without that day is skipped).
+   * `until` is the last day it can fall on; left out, it never ends. For chosen weekdays use `createRoutine`.
+   */
+  repeat?: { every: "day" | "month"; until?: string };
 }
 
 export interface CreateRoutineInput {
@@ -142,8 +181,53 @@ export interface SetChoreDoneInput extends ChoreRef {
 }
 
 export interface DeleteChoreInput extends ChoreRef {
-  /** Repeating chores only, and required for them: "future" is this day and every later one, "all" the whole series. */
-  scope?: "future" | "all";
+  /**
+   * Repeating chores only (`recurring`), and required for them: "one" is that day only (not for a routine),
+   * "future" this day and every later one, "all" the whole series.
+   */
+  scope?: "one" | "future" | "all";
+}
+
+/** At least one change. */
+export interface UpdateChoreInput extends ChoreRef {
+  title?: string;
+  /** Stars, 1 to 1000. */
+  points?: number;
+  /** Move it to another day. One-off chores only. */
+  newDate?: string;
+}
+
+export type ListKind = "shopping" | "to_do";
+
+export interface CreateListInput {
+  label: string;
+  kind: ListKind;
+  /** #rrggbb. Left out: the color the app picks. */
+  color?: string;
+}
+
+/** At least one change. */
+export interface UpdateListInput extends ItemRef {
+  label?: string;
+  kind?: ListKind;
+  color?: string;
+}
+
+export interface CreateListItemInput {
+  listId: string;
+  label: string;
+  /** The section to put it under. */
+  section?: string;
+}
+
+/** At least one change. */
+export interface UpdateListItemInput extends ItemRef {
+  listId: string;
+  label?: string;
+  /** Check it off, or uncheck it. */
+  done?: boolean;
+  /** Move it under this section, which is made if the list has none by that name. */
+  section?: string;
 }
 
 export interface CreateRewardInput {
@@ -236,20 +320,34 @@ export function toChore(chore: ChoreResource, names: Names): ChoreDto {
   const dto = {
     id: String(chore.id),
     title: str(a.summary) ?? "",
-    // An occurrence of a repeating chore carries its own day in its id ({series}-{YYYY-MM-DD}-{HHMM},
-    // verified live for completions); `start` may be the series' first day.
+    // A later day of a repeating chore carries its date in its id; `start` may be the series' first day.
     date: parseOccurrenceId(String(chore.id))?.instanceDate ?? str(a.start),
     time: str(a.start_time),
     status: str(a.status) ?? "",
     done: isChoreDone(a.status),
+    skipped: isChoreSkipped(a.status),
     profile: cid ? (names.get(String(cid)) ?? null) : null,
     upForGrabs: a.up_for_grabs === true,
     routine: a.routine === true,
-    recurring: a.recurring === true,
+    recurring: choreInstance(chore).recurring,
     points: num(a.reward_points),
+    description: str(a.description),
+    emoji: str(a.emoji_icon),
   };
   // Built from ids, not from the person's name: a renamed profile does not make a chore stale.
-  return { ...dto, version: version(dto.id, dto.title, dto.date, dto.time, dto.done, cid ? String(cid) : "", dto.upForGrabs, dto.points) };
+  return { ...dto, version: version(dto.id, dto.title, dto.date, dto.time, dto.done, dto.skipped, cid ? String(cid) : "", dto.upForGrabs, dto.recurring, dto.points) };
+}
+
+export function toList(l: ListResource): ListDto {
+  const a = l.attributes;
+  const dto = { id: String(l.id), label: str(a.label) ?? "", kind: str(a.kind) ?? "", color: str(a.color) };
+  return { ...dto, version: version(dto.id, dto.label, dto.kind, dto.color) };
+}
+
+export function toListItem(i: ListItemResource): ListItemDto {
+  const a = i.attributes;
+  const dto = { id: String(i.id), label: str(a.label) ?? "", done: a.status === "completed", section: str(a.section) };
+  return { ...dto, version: version(dto.id, dto.label, dto.done, dto.section) };
 }
 
 function toReward(r: RewardResource, names: Names): RewardDto {
@@ -432,27 +530,59 @@ const choreProfile = (c: ChoreResource): string => String(c.relationships?.categ
 
 async function planCreateChore(input: unknown): Promise<CreatePlan<ChoreResource>> {
   const raw = obj(input, "chores.create");
-  noUnknown(raw, new Set(["title", "date", "time", "profileIds", "points", "emoji"]));
+  noUnknown(raw, new Set(["title", "date", "time", "profileIds", "upForGrabs", "points", "emoji", "description", "repeat"]));
   const summary = title(raw.title);
   const date = realDate(raw.date, "date");
   if (raw.time !== undefined && (typeof raw.time !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(raw.time))) throw writeError("invalid_time", "time must be HH:MM, 24-hour.");
   const time = raw.time as string | undefined;
   const stars = points(raw.points, 1000, false);
   const icon = emoji(raw.emoji);
-  const who = await people(raw.profileIds);
+  const description = notes(raw.description);
+  const grabs = flag(raw.upForGrabs, "upForGrabs");
+  if (grabs && raw.profileIds !== undefined) throw writeError("bad_input", "Give profileIds or upForGrabs, not both.");
+  if (grabs && raw.repeat !== undefined) throw writeError("unsupported", "An Up for Grabs chore can only be a one-off here: a repeating one has not been captured.");
+  const repeat = choreRepeat(raw.repeat, date);
+  const who = grabs ? null : await people(raw.profileIds);
+  const audience: string[] = who?.ids ?? [""];
+  const often = !repeat ? "" : `, repeating every ${repeat.every}${repeat.until ? ` until ${repeat.until}` : " with no end"}`;
   return {
-    preview: { action: "create", title: summary, profiles: who.names, effect: `Adds the chore "${summary}" on ${date}${time ? ` at ${time}` : ""} for ${who.names.join(", ")}${starText(stars)}. It shows on the family's displays.` },
+    preview: {
+      action: "create",
+      title: summary,
+      profiles: who?.names ?? [],
+      effect: `Adds the chore "${summary}" on ${date}${time ? ` at ${time}` : ""}${often} ${who ? `for ${who.names.join(", ")}` : "for anyone to take"}${starText(stars)}. It shows on the family's displays.`,
+    },
     read: async () => (await readChores(date, date)).chores,
-    write: async () => (await createChore({ summary, start: date, startTime: time, categoryIds: who.ids, rewardPoints: stars, emojiIcon: icon })).map((c) => c.id),
-    expect: who.ids.map((id) => (c) =>
+    write: async () =>
+      (await createChore({ summary, start: date, startTime: time, assign: who?.ids ?? "up_for_grabs", rewardPoints: stars, emojiIcon: icon, description, repeat: repeat?.rule })).map((c) => c.id),
+    expect: audience.map((id) => (c) =>
       choreProfile(c) === id &&
+      (c.attributes.up_for_grabs === true) === grabs &&
       c.attributes.summary === summary &&
-      c.attributes.start === date &&
+      choreInstance(c).date === date &&
       (c.attributes.start_time ?? "").slice(0, 5) === (time ?? "") &&
       (c.attributes.reward_points ?? 0) === (stars ?? 0) &&
-      c.attributes.recurring !== true),
+      choreInstance(c).recurring === (repeat !== null) &&
+      (!repeat || repeat.until === null || c.attributes.recurring_until === repeat.until)),
     where: CHORES,
   };
+}
+
+function notes(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !value.trim()) throw writeError("bad_input", "description must be non-empty text.");
+  if (value.length > 2000 || CONTROL.test(value)) throw writeError("bad_input", "description must be at most 2000 characters, with no control characters.");
+  return value.trim();
+}
+
+function choreRepeat(value: unknown, date: string) {
+  if (value === undefined) return null;
+  const raw = obj(value, "repeat");
+  noUnknown(raw, new Set(["every", "until"]));
+  if (raw.every !== "day" && raw.every !== "month") throw writeError("invalid_repeat", 'repeat.every must be "day" or "month".');
+  const until = raw.until === undefined ? null : realDate(raw.until, "repeat.until");
+  if (until !== null && until < date) throw writeError("invalid_repeat", "repeat.until is before the first day.");
+  return { every: raw.every, until, rule: buildChoreRepeat(raw.every === "day" ? "daily" : "monthly", date, until ?? undefined) };
 }
 
 async function planCreateRoutine(input: unknown): Promise<CreatePlan<ChoreResource>> {
@@ -479,39 +609,105 @@ async function planCreateRoutine(input: unknown): Promise<CreatePlan<ChoreResour
   };
 }
 
-async function findChore(raw: Record<string, unknown>): Promise<{ id: string; date: string; dto: ChoreDto; read: () => Promise<{ chores: ChoreResource[]; names: Names }> }> {
+type ChoreRead = { chores: ChoreResource[]; names: Names };
+
+async function loadChore(raw: Record<string, unknown>): Promise<{ id: string; dto: ChoreDto; chore: ChoreInstance; what: string; read: () => Promise<ChoreRead> }> {
   const id = raw.id;
   if (typeof id !== "string" || !(ID.test(id) || parseOccurrenceId(id))) throw writeError("bad_input", "id must be a chore's id from chores.list().");
   if (typeof raw.version !== "string" || !raw.version) throw writeError("bad_input", "version must be the version chores.list() returned.");
   const date = realDate(raw.date, "date");
   const read = () => readChores(date, date);
   const { chores, names } = await read();
-  const { dto } = current(chores.find((c) => String(c.id) === id), (c) => toChore(c, names), raw.version, CHORES);
-  return { id, date, dto, read };
+  const { record, dto } = current(chores.find((c) => String(c.id) === id), (c) => toChore(c, names), raw.version, CHORES);
+  return { id, dto, chore: choreInstance(record), what: `"${dto.title}" on ${dto.date}`, read };
 }
-
-type ChoreRead = { chores: ChoreResource[]; names: Names };
 
 async function planSetDone(input: unknown, timeZone: string): Promise<ChangePlan<ChoreRead, ChoreDto>> {
   const raw = obj(input, "chores.setDone");
   noUnknown(raw, new Set(["id", "date", "version", "done"]));
   if (typeof raw.done !== "boolean") throw writeError("bad_input", "done must be true or false.");
   const done = raw.done;
-  const occurrence = typeof raw.id === "string" ? parseOccurrenceId(raw.id) : null;
-  if (typeof raw.id === "string" && ID.test(raw.id)) throw writeError("unsupported", "Only one day of a repeating chore or routine can be marked here: how Skylight marks a one-off chore has not been captured.");
-  const { id, dto, read } = await findChore(raw);
+  const { id, dto, chore, what, read } = await loadChore(raw);
+  if (dto.upForGrabs) throw writeError("unsupported", "How Skylight records who did an Up for Grabs chore has not been captured. Mark it in the Skylight app.");
+  if (dto.skipped) throw writeError("unsupported", "That day was skipped, and how Skylight undoes a skip has not been captured. Change it in the Skylight app.");
   const changes = dto.done !== done;
   const effect = !changes
-    ? `"${dto.title}" on ${dto.date} is already ${done ? "done" : "not done"}. Nothing would change.`
+    ? `${what} is already ${done ? "done" : "not done"}. Nothing would change.`
     : done
-      ? `Marks "${dto.title}" on ${dto.date} done. It awards its stars, counts toward a routine's streak, and shows on the family's displays.`
-      : `Marks "${dto.title}" on ${dto.date} not done. It takes back that day's stars and streak credit; a longest-streak record is not lowered.`;
+      ? `Marks ${what} done. It awards its stars, counts toward a routine's streak, and shows on the family's displays.`
+      : `Marks ${what} not done. It takes back that day's stars and streak credit; a longest-streak record is not lowered.`;
   return {
     preview: { action: "update", item: dto, effect, changes },
     id,
     read,
-    write: () => completeChoreOccurrence(occurrence!, done, getTodayDate(timeZone)),
+    write: () => setChoreStatus(chore, done ? "complete" : "pending", getTodayDate(timeZone)),
     done: ({ chores }) => chores.some((c) => String(c.id) === id && isChoreDone(c.attributes.status) === done),
+    where: CHORES,
+  };
+}
+
+async function planSkip(input: unknown, timeZone: string): Promise<ChangePlan<ChoreRead, ChoreDto>> {
+  const raw = obj(input, "chores.skip");
+  noUnknown(raw, new Set(["id", "date", "version"]));
+  const { id, dto, chore, what, read } = await loadChore(raw);
+  if (!chore.recurring || chore.routine) throw writeError("unsupported", "Only a repeating chore that is not a routine can be skipped here.");
+  if (dto.done) throw writeError("unsupported", "That day is already done.");
+  return {
+    preview: { action: "update", item: dto, effect: dto.skipped ? `${what} is already skipped. Nothing would change.` : `Skips ${what}: it is not due that day and awards no stars. Only the Skylight app can undo it.`, changes: !dto.skipped },
+    id,
+    read,
+    write: () => setChoreStatus(chore, "skipped", getTodayDate(timeZone)),
+    done: ({ chores }) => chores.some((c) => String(c.id) === id && isChoreSkipped(c.attributes.status)),
+    where: CHORES,
+  };
+}
+
+/** The edited chore in a read-back: the same record for a one-off, the series now covering that day for a repeating one. */
+type ChoreUpdatePlan = ChangePlan<ChoreRead, ChoreDto> & { stored: (read: ChoreRead) => ChoreResource | undefined };
+
+async function planUpdateChore(input: unknown): Promise<ChoreUpdatePlan> {
+  const raw = obj(input, "chores.update");
+  noUnknown(raw, new Set(["id", "date", "version", "title", "points", "newDate"]));
+  const summary = raw.title === undefined ? undefined : title(raw.title);
+  const stars = points(raw.points, 1000, false);
+  const newDate = raw.newDate === undefined ? undefined : realDate(raw.newDate, "newDate");
+  if (summary === undefined && stars === undefined && newDate === undefined) throw writeError("bad_input", "Give at least one of title, points and newDate.");
+  const { id, dto, chore, what, read } = await loadChore(raw);
+  if (newDate !== undefined && chore.recurring) throw writeError("unsupported", "Only a one-off chore can be moved to another day here.");
+
+  const changes: ChoreChanges = {};
+  const said: string[] = [];
+  if (summary !== undefined && !sameText(dto.title, summary)) (changes.summary = summary), said.push(`its title to "${summary}"`);
+  if (stars !== undefined && dto.points !== stars) (changes.rewardPoints = stars), said.push(`its stars to ${stars}`);
+  if (newDate !== undefined && dto.date !== newDate) (changes.start = newDate), said.push(`its day to ${newDate}`);
+  const day = changes.start ?? chore.date;
+  const before = new Set<string>();
+  if (chore.recurring && said.length) for (const c of (await read()).chores) before.add(choreInstance(c).seriesId);
+
+  // Skylight moves a repeating chore to a new series from this day on. Nothing but its answer names that series.
+  let answered: string | null = null;
+  const stored = ({ chores }: ChoreRead): ChoreResource | undefined => {
+    const hits = chores.filter((c) => {
+      const now = choreInstance(c);
+      const same = !chore.recurring ? now.id === id : answered !== null ? now.seriesId === base(answered) : !before.has(now.seriesId);
+      return same && now.date === day && sameText(c.attributes.summary, changes.summary ?? dto.title) && (c.attributes.reward_points ?? null) === (changes.rewardPoints ?? dto.points);
+    });
+    return hits.length === 1 ? hits[0] : undefined;
+  };
+  return {
+    preview: {
+      action: "update",
+      item: dto,
+      effect: said.length ? `Changes ${what}: ${said.join(", ")}${chore.recurring ? ". It applies to this day and every later one, and the chore gets a new id" : ""}. It shows on the family's displays.` : `${what} is already like that. Nothing would change.`,
+      changes: said.length > 0,
+    },
+    id,
+    read: changes.start === undefined ? read : () => readChores(day, day),
+    write: async () => {
+      answered = (await updateChore(id, changes)).newId;
+    },
+    done: (r) => stored(r) !== undefined,
+    stored: (r) => (said.length ? stored(r) : r.chores.find((c) => String(c.id) === id)),
     where: CHORES,
   };
 }
@@ -520,19 +716,135 @@ async function planDeleteChore(input: unknown): Promise<ChangePlan<ChoreRead, Ch
   const raw = obj(input, "chores.delete");
   noUnknown(raw, new Set(["id", "date", "version", "scope"]));
   const scope = raw.scope;
-  if (scope !== undefined && scope !== "future" && scope !== "all") throw writeError("bad_input", 'scope must be "future" or "all".');
-  const { id, dto, read } = await findChore(raw);
-  const occurrence = parseOccurrenceId(id);
-  if (occurrence && scope === undefined) throw writeError("scope_required", 'That is a repeating chore: say scope "future" (this day and every later one) or "all" (the whole series).');
-  if (!occurrence && scope !== undefined) throw writeError("scope_not_allowed", "scope applies to a repeating chore only.");
-  const what = scope === "all" ? `every day of "${dto.title}", past and future` : scope === "future" ? `"${dto.title}" on ${dto.date} and every later day` : `"${dto.title}" on ${dto.date}`;
+  if (scope !== undefined && scope !== "one" && scope !== "future" && scope !== "all") throw writeError("bad_input", 'scope must be "one", "future" or "all".');
+  const { id, dto, chore, what, read } = await loadChore(raw);
+  if (chore.recurring && scope === undefined) throw writeError("scope_required", 'That is a repeating chore: say scope "one" (that day only; not for a routine), "future" (this day and every later one) or "all" (the whole series).');
+  if (!chore.recurring && scope !== undefined) throw writeError("scope_not_allowed", "scope applies to a repeating chore only.");
+  if (chore.routine && scope === "one") throw writeError("scope_not_allowed", 'A routine can be deleted with scope "future" or "all" only.');
+  const target = scope === "all" ? `every day of "${dto.title}", past and future` : scope === "future" ? `${what} and every later day` : scope === "one" ? `${what}, and no other day` : what;
   return {
-    preview: { action: "delete", item: dto, effect: `Permanently deletes ${what}${dto.routine ? ", with its streak history" : ""}.`, changes: true },
+    preview: { action: "delete", item: dto, effect: `Permanently deletes ${target}${dto.routine ? ", with its streak history" : ""}.`, changes: true },
     id,
     read,
-    write: () => (scope === undefined ? deleteChore(id) : deleteChoreOccurrence(id, scope)),
-    done: ({ chores }) => !chores.some((c) => (scope === undefined ? String(c.id) === id : base(c.id) === base(id))),
+    write: () => deleteChore(chore, scope),
+    // By series and day, not by id: the same day must be gone whatever id it is listed under.
+    done: ({ chores }) => !chores.map(choreInstance).some((c) => c.seriesId === chore.seriesId && c.date === chore.date),
     where: CHORES,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Lists
+
+const LISTS = "lists.list()";
+const ITEMS = "lists.items()";
+
+function listKind(value: unknown): ListKind {
+  if (value !== "shopping" && value !== "to_do") throw writeError("bad_input", 'kind must be "shopping" or "to_do".');
+  return value;
+}
+function listColor(value: unknown): string {
+  if (typeof value !== "string" || !/^#[0-9a-f]{6}$/i.test(value)) throw writeError("bad_input", "color must be #rrggbb.");
+  return value;
+}
+function listText(value: unknown, field: string): string {
+  if (typeof value !== "string" || !value.trim() || value.length > 200 || /[\n]/.test(value) || CONTROL.test(value)) throw writeError("bad_input", `${field} must be one line of text, at most 200 characters.`);
+  return value.trim();
+}
+function listIdOf(raw: Record<string, unknown>): string {
+  if (typeof raw.listId !== "string" || !ID.test(raw.listId)) throw writeError("bad_input", "listId must be an id from lists.list().");
+  return raw.listId;
+}
+const sameColor = (a: string | null, b: string): boolean => a?.toLowerCase() === b.toLowerCase();
+
+async function planCreateList(input: unknown): Promise<CreatePlan<ListResource>> {
+  const raw = obj(input, "lists.create");
+  noUnknown(raw, new Set(["label", "kind", "color"]));
+  const label = listText(raw.label, "label");
+  const kind = listKind(raw.kind);
+  const color = raw.color === undefined ? undefined : listColor(raw.color);
+  return {
+    preview: { action: "create", title: label, profiles: [], effect: `Adds the ${kind === "shopping" ? "shopping" : "to-do"} list "${label}". It shows on the family's displays.` },
+    read: getLists,
+    write: async () => [(await createList(label, kind, color)).id],
+    expect: [(l) => sameText(l.attributes.label, label) && l.attributes.kind === kind && (color === undefined || sameColor(l.attributes.color, color))],
+    where: LISTS,
+  };
+}
+
+async function planUpdateList(input: unknown): Promise<ChangePlan<ListResource[], ListDto>> {
+  const raw = obj(input, "lists.update");
+  noUnknown(raw, new Set(["id", "version", "label", "kind", "color"]));
+  const ref = itemRef(raw);
+  const wanted: ListChanges = {};
+  if (raw.label !== undefined) wanted.label = listText(raw.label, "label");
+  if (raw.kind !== undefined) wanted.kind = listKind(raw.kind);
+  if (raw.color !== undefined) wanted.color = listColor(raw.color);
+  if (Object.keys(wanted).length === 0) throw writeError("bad_input", "Give at least one of label, kind and color.");
+  const { record, dto } = current((await getLists()).find((l) => String(l.id) === ref.id), toList, ref.version, LISTS);
+  const fits = (l: ListDto): boolean => (wanted.label === undefined || sameText(l.label, wanted.label)) && (wanted.kind === undefined || l.kind === wanted.kind) && (!wanted.color || sameColor(l.color, wanted.color));
+  const said = [wanted.label && `its name to "${wanted.label}"`, wanted.kind && `its type to ${wanted.kind === "shopping" ? "shopping" : "to-do"}`, wanted.color && `its color to ${wanted.color}`].filter(Boolean).join(", ");
+  const changes = !fits(dto);
+  return {
+    preview: { action: "update", item: dto, effect: changes ? `Changes the list "${dto.label}": ${said}. It shows on the family's displays.` : `The list "${dto.label}" is already like that. Nothing would change.`, changes },
+    id: ref.id,
+    read: getLists,
+    write: () => updateList(record, wanted),
+    done: (all) => all.some((l) => String(l.id) === ref.id && fits(toList(l))),
+    where: LISTS,
+  };
+}
+
+const readItems = async (listId: string): Promise<{ list: ListResource; items: ListItemResource[] }> => {
+  // Read from the list of lists first, so a list that is gone is not_found rather than a failed read.
+  const list = (await getLists()).find((l) => String(l.id) === listId);
+  if (!list) throw writeError("not_found", `That list is not there any more. Read ${LISTS} again.`);
+  return { list, items: (await getListWithItems(listId)).items };
+};
+
+async function planCreateListItem(input: unknown): Promise<CreatePlan<ListItemResource>> {
+  const raw = obj(input, "lists.createItem");
+  noUnknown(raw, new Set(["listId", "label", "section"]));
+  const listId = listIdOf(raw);
+  const label = listText(raw.label, "label");
+  const section = raw.section === undefined ? undefined : listText(raw.section, "section");
+  const { list } = await readItems(listId);
+  return {
+    preview: { action: "create", title: label, profiles: [], effect: `Adds "${label}" to the list "${toList(list).label}"${section ? `, under "${section}"` : ""}. It shows on the family's displays.` },
+    read: async () => (await getListWithItems(listId)).items,
+    write: async () => [(await createListItem(listId, label, section)).id],
+    expect: [(i) => sameText(i.attributes.label, label) && sameText(i.attributes.section, section ?? null)],
+    where: ITEMS,
+  };
+}
+
+async function planUpdateListItem(input: unknown): Promise<ChangePlan<ListItemResource[], ListItemDto>> {
+  const raw = obj(input, "lists.updateItem");
+  noUnknown(raw, new Set(["listId", "id", "version", "label", "done", "section"]));
+  const listId = listIdOf(raw);
+  const ref = itemRef(raw);
+  const label = raw.label === undefined ? undefined : listText(raw.label, "label");
+  const checked = raw.done === undefined ? undefined : flag(raw.done, "done");
+  const section = raw.section === undefined ? undefined : listText(raw.section, "section");
+  const edits = label !== undefined || checked !== undefined;
+  if (!edits && section === undefined) throw writeError("bad_input", "Give at least one of label, done and section.");
+  // The app moves an item with a request of its own. One commit is one request, so a failure can never leave half of it done.
+  if (edits && section !== undefined) throw writeError("bad_input", "Move an item to a section on its own, not together with label or done.");
+  const { list, items } = await readItems(listId);
+  const { record, dto } = current(items.find((i) => String(i.id) === ref.id), toListItem, ref.version, ITEMS);
+  const fits = (i: ListItemDto): boolean => (label === undefined || sameText(i.label, label)) && (checked === undefined || i.done === checked) && (section === undefined || sameText(i.section, section));
+  const form: Partial<ListItemForm> = {};
+  if (label !== undefined) form.label = label;
+  if (checked !== undefined) form.status = checked ? "completed" : "pending";
+  const said = [checked === true && "checks it off", checked === false && "unchecks it", label !== undefined && `renames it to "${label}"`, section !== undefined && `moves it under "${section}"`].filter(Boolean).join(" and ");
+  const changes = !fits(dto);
+  return {
+    preview: { action: "update", item: dto, effect: changes ? `"${dto.label}" on the list "${toList(list).label}": ${said}. It shows on the family's displays.` : `"${dto.label}" is already like that. Nothing would change.`, changes },
+    id: ref.id,
+    read: async () => (await getListWithItems(listId)).items,
+    write: () => (section !== undefined ? moveListItems(listId, [ref.id], section) : updateListItem(listId, record, form)),
+    done: (all) => all.some((i) => String(i.id) === ref.id && fits(toListItem(i))),
+    where: ITEMS,
   };
 }
 
@@ -690,18 +1002,35 @@ async function planDeleteMessage(input: unknown, timeZone: string): Promise<Chan
 
 export interface HouseholdApi {
   chores: {
-    /** Check a new one-off chore and show what `create` would do. Changes nothing. */
+    /** Check a new chore and show what `create` would do. Changes nothing. */
     previewCreate(input: CreateChoreInput): Promise<HouseholdCreatePreview>;
-    /** Re-run the same check, write, read back. Resolves with one chore per person, in the order given. */
+    /** Re-run the same check, write, read back. Resolves with one chore per person, in the order given; one chore when it is up for grabs. */
     create(input: CreateChoreInput): Promise<ChoreDto[]>;
     previewCreateRoutine(input: CreateRoutineInput): Promise<HouseholdCreatePreview>;
     /** A weekly routine per person. Resolves with the first day of each. */
     createRoutine(input: CreateRoutineInput): Promise<ChoreDto[]>;
     previewSetDone(input: SetChoreDoneInput): Promise<HouseholdChangePreview<ChoreDto>>;
-    /** Mark one day of a repeating chore or routine done or not done. One-off chores are `unsupported`. */
+    /** Mark a chore, or one day of a repeating one, done or not done. A skipped day and an Up for Grabs chore are `unsupported`. */
     setDone(input: SetChoreDoneInput): Promise<ChoreDto>;
+    previewSkip(input: ChoreRef): Promise<HouseholdChangePreview<ChoreDto>>;
+    /** Skip one day of a repeating chore. Routines and one-off chores are `unsupported`, and so is undoing it. */
+    skip(input: ChoreRef): Promise<ChoreDto>;
+    previewUpdate(input: UpdateChoreInput): Promise<HouseholdChangePreview<ChoreDto>>;
+    /** A repeating chore changes from that day on and comes back with a NEW id; its earlier days keep the old one. */
+    update(input: UpdateChoreInput): Promise<ChoreDto>;
     previewDelete(input: DeleteChoreInput): Promise<HouseholdChangePreview<ChoreDto>>;
     delete(input: DeleteChoreInput): Promise<{ deleted: true; id: string }>;
+  };
+  lists: {
+    previewCreate(input: CreateListInput): Promise<HouseholdCreatePreview>;
+    create(input: CreateListInput): Promise<ListDto>;
+    previewUpdate(input: UpdateListInput): Promise<HouseholdChangePreview<ListDto>>;
+    update(input: UpdateListInput): Promise<ListDto>;
+    previewCreateItem(input: CreateListItemInput): Promise<HouseholdCreatePreview>;
+    createItem(input: CreateListItemInput): Promise<ListItemDto>;
+    previewUpdateItem(input: UpdateListItemInput): Promise<HouseholdChangePreview<ListItemDto>>;
+    /** Check off, uncheck or rename an item, or move it to a section (a move goes on its own). */
+    updateItem(input: UpdateListItemInput): Promise<ListItemDto>;
   };
   /** Needs Skylight Plus. */
   rewards: {
@@ -760,24 +1089,50 @@ export function householdApi(timeZone: string, run: Run, runRead: Run, runCommit
   });
   const chore = creation(planCreateChore);
   const routine = creation(planCreateRoutine);
+  const list = creation(planCreateList);
+  const listItem = creation(planCreateListItem);
   const reward = creation(planCreateReward);
   const template = creation(planCreateTaskBoxItem);
   const message = creation((input) => planCreateMessage(input, timeZone));
 
+  /** Run a change on a chore and name what the read-back shows. */
+  const changeChore = (plan: ChangePlan<ChoreRead, ChoreDto>, stored: (read: ChoreRead) => ChoreResource | undefined = (r) => r.chores.find((c) => String(c.id) === plan.id)) =>
+    commitChange(plan).then((read) => {
+      const record = stored(read);
+      if (!record) throw writeError("not_found", "It is not there any more. Read chores.list() again.");
+      return toChore(record, read.names);
+    });
+  const changeItem = async <R extends { id: unknown }, T>(plan: ChangePlan<R[], T>, project: (r: R) => T): Promise<T> => {
+    const record = (await commitChange(plan)).find((r) => String(r.id) === plan.id);
+    if (!record) throw writeError("not_found", `It is not there any more. Read ${plan.where} again.`);
+    return project(record);
+  };
+
   return {
+    lists: {
+      previewCreate: list.preview,
+      create: (input) => runCommit(async () => toList((await list.commit(input))[0]!)),
+      previewUpdate: (input) => runRead(async () => (await planUpdateList(input)).preview),
+      update: (input) => runCommit(async () => changeItem(await asRead(() => planUpdateList(input)), toList)),
+      previewCreateItem: listItem.preview,
+      createItem: (input) => runCommit(async () => toListItem((await listItem.commit(input))[0]!)),
+      previewUpdateItem: (input) => runRead(async () => (await planUpdateListItem(input)).preview),
+      updateItem: (input) => runCommit(async () => changeItem(await asRead(() => planUpdateListItem(input)), toListItem)),
+    },
     chores: {
       previewCreate: chore.preview,
       create: (input) => runCommit(async () => named(await chore.commit(input), CHORES, toChore)),
       previewCreateRoutine: routine.preview,
       createRoutine: (input) => runCommit(async () => named(await routine.commit(input), CHORES, toChore)),
       previewSetDone: (input) => runRead(async () => (await planSetDone(input, timeZone)).preview),
-      setDone: (input) =>
+      setDone: (input) => runCommit(async () => changeChore(await asRead(() => planSetDone(input, timeZone)))),
+      previewSkip: (input) => runRead(async () => (await planSkip(input, timeZone)).preview),
+      skip: (input) => runCommit(async () => changeChore(await asRead(() => planSkip(input, timeZone)))),
+      previewUpdate: (input) => runRead(async () => (await planUpdateChore(input)).preview),
+      update: (input) =>
         runCommit(async () => {
-          const plan = await asRead(() => planSetDone(input, timeZone));
-          const { chores, names } = await commitChange(plan);
-          const stored = chores.find((c) => String(c.id) === plan.id);
-          if (!stored) throw writeError("not_found", "It is not there any more. Read chores.list() again.");
-          return toChore(stored, names);
+          const plan = await asRead(() => planUpdateChore(input));
+          return changeChore(plan, plan.stored);
         }),
       ...(removal(planDeleteChore) as Pick<HouseholdApi["chores"], "previewDelete" | "delete">),
     },
