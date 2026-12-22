@@ -55,6 +55,8 @@ describe("Up for Grabs chores", () => {
     const urls = stub();
     const text = await call("get_chores", { date: "2026-11-03", dateEnd: "2026-11-03" });
     expect(urls.find((u) => u.includes("/chores"))).toContain("include_up_for_grabs=true");
+    // As the web app asks: without it, Skylight leaves out people without its chore-chart mark.
+    expect(urls.find((u) => u.includes("/chores"))).toContain("filter=linked_to_profile");
     expect(text).toContain("Wipe counters");
     expect(text).toContain("up for grabs");
     expect(text).toContain("Assigned to: Jordan");
@@ -64,6 +66,8 @@ describe("Up for Grabs chores", () => {
     const urls = stub();
     const text = await call("get_week_overview", { date: "2026-11-03", days: 1 });
     expect(urls.find((u) => u.includes("/chores"))).toContain("include_up_for_grabs=true");
+    // As the web app asks: without it, Skylight leaves out people without its chore-chart mark.
+    expect(urls.find((u) => u.includes("/chores"))).toContain("filter=linked_to_profile");
     expect(text).toContain("Wipe counters (up for grabs)");
     expect(text).toContain("Feed fish (Jordan)");
   });

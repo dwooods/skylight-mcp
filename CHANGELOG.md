@@ -9,13 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.36.0] - 2026-12-22
 
-Built from two web app captures of lists and chores (2026-12-22). None of it has been run live by these tools or the library yet.
+Built from two web app captures of lists and chores (2026-12-22). A first live run of the library (2026-12-22) passed for lists, rewards, Task Box and Up for Grabs chores. Chores given to a person have not passed yet, and none of the new MCP tools has been run live.
 
 ### Fixed
 - **Deleting a repeating chore could go out without a scope.** Skylight uses three id forms: `{series}-{date}-{HHMM}` for a routine, `{series}-{date}` for a repeating chore that is not a routine, and a plain number for that chore's first day. Only the first was recognised, so the other two were treated as one-off chores by `delete_chore` (and by the library's `chores.delete` in 1.35.0, never published). What Skylight does with such a request is unknown. The chore is now read first and its own `recurring` field decides; an id that cannot be found is refused.
 - `create_list`, `update_list`, `create_list_item`, `update_list_item` and `update_chore` on a one-off sent a JSON:API wrapper, the format Skylight's other writes ignore or reject. They now send the app's flat bodies. List updates start from the current list, so a rename keeps the color, the hidden setting and the default-grocery flag.
 - `update_list` and `delete_list` by name need the exact name. Before, "Grocer" could delete the first list containing it. Adding an item still accepts part of a name, but prefers an exact match.
 - Skipped chores no longer show as pending or overdue.
+- **Chores could be missing for some people.** Skylight's app asks for chores with `filter=linked_to_profile`; these tools did not. In a live run, every chore made for a profile without Skylight's chore-chart mark was saved and then missing from the list, so `get_chores`, `get_week_overview` and the library's `chores.list` said nothing was due and a write could not be confirmed. The filter is now always sent.
 
 ### Added
 - `create_chore`: `upForGrabs`, `description`, `emojiIcon`, and `repeat` `daily`, `weekly` or `monthly` with `repeatUntil`. The app's own end date is stored one day late in time zones behind UTC; this sends the day you asked for.
