@@ -113,71 +113,54 @@ export async function getRecipes(options: GetRecipesOptions = {}): Promise<MealR
 export async function getRecipe(recipeId: string): Promise<MealRecipeResource> {
   const client = getClient();
   const response = await client.get<MealRecipeResponse>(
-    `/api/frames/{frameId}/meals/recipes/${recipeId}`,
+    recipePath(recipeId),
     { include: "meal_category" }
   );
   return response.data;
 }
 
-export interface CreateRecipeOptions {
+/** Recipe ids are numeric. Checked before one reaches a URL path. */
+function recipePath(id: string): string {
+  if (!/^\d{1,12}$/.test(id)) throw new Error("Recipe ID must be numeric (see get_recipes).");
+  return `/api/frames/{frameId}/meals/recipes/${id}`;
+}
+
+/** The app's recipe form, sent whole by both the add and the edit (captured 2026-12-22). */
+export interface RecipeForm {
   summary: string;
   description?: string;
-  mealCategoryId?: string;
+  mealCategoryId: string;
 }
 
-/**
- * Create a new recipe
- */
-export async function createRecipe(options: CreateRecipeOptions): Promise<MealRecipeResource> {
-  const client = getClient();
-  const body: Record<string, unknown> = {
-    summary: options.summary,
-    description: options.description ?? null,
-  };
-  if (options.mealCategoryId) {
-    body.meal_category_id = options.mealCategoryId;
-  }
-  const response = await client.post<MealRecipeResponse>(
-    "/api/frames/{frameId}/meals/recipes",
-    body
-  );
+const recipeBody = (summary: string, description: string, mealCategoryId: string | null) => ({ meal_category_id: mealCategoryId, summary, description });
+
+/** Save a recipe. */
+export async function createRecipe(form: RecipeForm): Promise<MealRecipeResource> {
+  const response = await getClient().request<MealRecipeResponse>("/api/frames/{frameId}/meals/recipes", {
+    method: "POST",
+    params: { include: "meal_category" },
+    body: recipeBody(form.summary, form.description ?? "", form.mealCategoryId),
+  });
   return response.data;
 }
 
-export interface UpdateRecipeOptions {
-  summary?: string;
-  description?: string | null;
-  mealCategoryId?: string | null;
-}
-
-/**
- * Update a recipe
- */
-export async function updateRecipe(
-  recipeId: string,
-  options: UpdateRecipeOptions
-): Promise<MealRecipeResource> {
-  const client = getClient();
-  const body: Record<string, unknown> = {};
-  if (options.summary !== undefined) body.summary = options.summary;
-  if (options.description !== undefined) body.description = options.description;
-  if (options.mealCategoryId !== undefined) body.meal_category_id = options.mealCategoryId;
-
-  const response = await client.request<MealRecipeResponse>(
-    `/api/frames/{frameId}/meals/recipes/${recipeId}`,
-    { method: "PATCH", body }
-  );
+/** Change a recipe. The app sends all three fields, so those not being changed come from `current`. */
+export async function updateRecipe(current: MealRecipeResource, changes: Partial<RecipeForm>): Promise<MealRecipeResource> {
+  const a = current.attributes;
+  const response = await getClient().request<MealRecipeResponse>(recipePath(current.id), {
+    method: "PATCH",
+    params: { include: "meal_category" },
+    body: recipeBody(changes.summary ?? a.summary ?? "", changes.description ?? a.description ?? "", changes.mealCategoryId ?? current.relationships?.meal_category?.data?.id ?? null),
+  });
   return response.data;
 }
 
 /**
- * Delete a recipe
+ * Delete a recipe with the app's "This recipe" choice, which sends an empty `apply_to_sittings` (captured
+ * 2026-12-22). Its other choice, "This recipe and planned meals", is not captured yet.
  */
 export async function deleteRecipe(recipeId: string): Promise<void> {
-  const client = getClient();
-  await client.request(`/api/frames/{frameId}/meals/recipes/${recipeId}`, {
-    method: "DELETE",
-  });
+  await getClient().request(recipePath(recipeId), { method: "DELETE", params: { apply_to_sittings: "" } });
 }
 
 /**
@@ -186,7 +169,7 @@ export async function deleteRecipe(recipeId: string): Promise<void> {
 export async function addRecipeToGroceryList(recipeId: string): Promise<void> {
   const client = getClient();
   await client.post(
-    `/api/frames/{frameId}/meals/recipes/${recipeId}/add_to_grocery_list`,
+    `${recipePath(recipeId)}/add_to_grocery_list`,
     {}
   );
 }

@@ -142,12 +142,12 @@ describe("plan_week_meals", () => {
     }));
     const { text: out } = await text(await handleMcpRequest(call("plan_week_meals", {
       addRecipesToGroceryList: true,
-      meals: [{ date: "2026-11-03", summary: "Pasta" }, { date: "2026-11-04", summary: "Fajitas" }, { date: "2026-11-06", recipeId: "r9" }],
+      meals: [{ date: "2026-11-03", summary: "Pasta" }, { date: "2026-11-04", summary: "Fajitas" }, { date: "2026-11-06", recipeId: "9" }],
     }), props, "t"));
     expect(out).toContain("Wrote 2 of 3");
     expect(bodies).toEqual([
       { date: "2026-11-04", meal_category_id: "12", summary: "Fajitas" },
-      { date: "2026-11-06", meal_category_id: "12", meal_recipe_id: "r9" },
+      { date: "2026-11-06", meal_category_id: "12", meal_recipe_id: "9" },
     ]);
     expect(grocery).toHaveLength(1);
     expect(out).toContain("ingredients added to grocery list");

@@ -201,7 +201,7 @@ export function title(value: unknown): string {
 }
 
 /** Free text: line breaks kept, trimmed at the ends. An empty string clears the field (stored as nothing). */
-function text(value: unknown, field: string): string {
+export function text(value: unknown, field: string): string {
   if (typeof value !== "string") throw writeError("bad_input", `${field} must be text.`);
   if (value.length > TEXT_MAX) throw writeError("bad_input", `${field} is over ${TEXT_MAX} characters.`);
   if (CONTROL.test(value)) throw writeError("bad_input", `${field} cannot hold control characters.`);
@@ -218,7 +218,7 @@ export function sameText(stored: unknown, wanted: string | null): boolean {
   return (typeof stored === "string" ? stored : "").trim() === (wanted ?? "").trim();
 }
 
-function textFindings(fields: { summary?: string; note?: string; description?: string }): string[] {
+export function textFindings(fields: { summary?: string; note?: string; description?: string }): string[] {
   const found = checkMealText(fields);
   if (found.errors.length > 0) throw writeError("bad_input", found.errors[0]!);
   return found.warnings;
@@ -240,9 +240,9 @@ async function refs(): Promise<Refs> {
   return { categories: new Map(cats.map((c) => [String(c.id), mealCategoryName(c)])), profiles };
 }
 
-function checkCategory(id: unknown, r: Refs): { id: string; name: string } {
+export function checkCategory(id: unknown, categories: Map<string, string>): { id: string; name: string } {
   if (typeof id !== "string" || !ID.test(id)) throw writeError("bad_input", "category must be a meal category id from meals.categories().");
-  const name = r.categories.get(id);
+  const name = categories.get(id);
   if (name === undefined) throw writeError("unknown_meal_category", "No meal category has that id: use an id from meals.categories().", { ids: [id] });
   return { id, name };
 }
@@ -284,7 +284,7 @@ async function planCreateMealInner(input: unknown): Promise<CreatePlan> {
   const repeat = raw.repeat === undefined || raw.repeat === null ? null : repeatFrom(raw.repeat, date);
   const warnings = textFindings({ summary: t, ...(note ? { note } : {}), ...(description ? { description } : {}) });
   const r = await refs();
-  const category = checkCategory(raw.category, r);
+  const category = checkCategory(raw.category, r.categories);
   checkProfiles(profileIds, r);
   return {
     preview: {
@@ -457,7 +457,7 @@ async function planUpdateMealInner(input: unknown): Promise<UpdatePlan> {
   const r = await refs();
   let category: { id: string; name: string } | undefined;
   if (categoryId !== undefined) {
-    category = checkCategory(categoryId, r);
+    category = checkCategory(categoryId, r.categories);
     want.category = category;
   }
   if (profileIds) {

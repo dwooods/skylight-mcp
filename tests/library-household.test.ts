@@ -17,7 +17,7 @@ const SECRET = "SKYLIGHT-SAYS-person.one@example.com";
 
 let calls: Call[];
 let stars: Record<string, number>;
-let db: { lists: Rec[]; listItems: Record<string, Rec[]>; chores: Rec[]; rewards: Rec[]; items: Rec[]; nudges: Rec[]; categories: Rec[] };
+let db: { lists: Rec[]; listItems: Record<string, Rec[]>; chores: Rec[]; rewards: Rec[]; items: Rec[]; nudges: Rec[]; recipes: Rec[]; categories: Rec[] };
 /** What happens to the next writes: "ok", a status, "lost" (written, then the connection drops), "dropped" (never written) or "ignored" (accepted, not stored). */
 let mode: "ok" | number | "lost" | "dropped" | "ignored";
 let nextId: number;
@@ -26,6 +26,8 @@ let failReads: string | null;
 let storedEnd: string | null;
 /** Set to make Skylight show a new list that was asked to be hidden. */
 let showsHidden: boolean;
+/** Set to make Skylight file a new recipe under another category than the one sent. */
+let filedUnder: string | null;
 let sky: Skylight;
 
 const cat = (id: string) => ({ category: { data: { type: "category", id } } });
@@ -35,6 +37,7 @@ const chore = (id: string, over: Record<string, unknown> = {}, who: string | nul
   attributes: { summary: "Dishes", status: "pending", start: "2037-03-02", start_time: null, recurring: id.includes("-"), routine: false, reward_points: 2, up_for_grabs: false, ...over },
   relationships: who ? cat(who) : { category: { data: null } },
 });
+const recipe = (id: string, form: { summary: string; description: string; meal_category_id: string }): Rec => ({ id, type: "meal_recipe", attributes: { summary: form.summary, description: form.description }, relationships: { meal_category: { data: { id: form.meal_category_id, type: "meal_category" } } } });
 const nudge = (id: string, over: Record<string, unknown> = {}, rel: Record<string, unknown> = {}): Rec => ({
   id,
   type: "nudge",
@@ -121,6 +124,18 @@ function apply(method: string, path: string, query: URLSearchParams, body: any):
     db.chores = db.chores.filter((c) => (scope === null || scope === "one" ? c.id !== target : c.id.split("-")[0] !== series || (scope === "future" && c.attributes.start < day)));
     return {};
   }
+  if (method === "POST" && path === "/meals/recipes") {
+    db.recipes.push(recipe(id(), { ...body, ...(filedUnder ? { meal_category_id: filedUnder } : {}) }));
+    return { data: db.recipes.at(-1) };
+  }
+  if (path.startsWith("/meals/recipes/") && method !== "GET") {
+    const at = db.recipes.findIndex((r) => r.id === path.split("/")[3]);
+    // The app's form is stored whole: a field left out would be lost.
+    if (method === "PATCH") return { data: (db.recipes[at] = recipe(db.recipes[at]!.id, body)) };
+    if (query.get("apply_to_sittings") !== "") throw new Error("the app says with apply_to_sittings what happens to planned meals");
+    db.recipes.splice(at, 1);
+    return { meta: { deleted_sitting_ids: [] } };
+  }
   if (method === "POST" && path === "/rewards") {
     const made = body.category_ids.map((c: string) => ({ id: id(), type: "reward", attributes: { name: body.name, point_value: body.point_value, respawn_on_redemption: body.respawn_on_redemption, description: body.description ?? null, emoji_icon: body.emoji_icon ?? null, redeemed_at: null }, relationships: cat(c) }));
     db.rewards.push(...made);
@@ -196,8 +211,9 @@ function read(path: string, q: URLSearchParams): unknown {
   if (path === "/reward_points") return [{ category_id: 11, current_point_balance: stars["11"], lifetime_points_earned: 40 }, { category_id: 13, current_point_balance: 0, lifetime_points_earned: 0 }];
   if (path === "/task_box/items") return { data: db.items };
   if (path === "/nudges") return { data: db.nudges.filter((n) => Date.parse(n.attributes.deliver_at) >= Date.parse(q.get("after")!) && Date.parse(n.attributes.deliver_at) <= Date.parse(q.get("before")!)) };
-  if (path === "/meals/recipes/8") return { data: { id: "8", type: "meal_recipe", attributes: { summary: "Soup", description: "Boil.\nServe." }, relationships: { meal_category: { data: { id: "3", type: "meal_category" } } } } };
-  if (path === "/meals/categories") return { data: [{ id: "3", type: "meal_category", attributes: { label: "Dinner" } }] };
+  if (path === "/meals/recipes") return { data: db.recipes };
+  if (path === "/meals/recipes/8") return { data: db.recipes.find((r) => r.id === "8") };
+  if (path === "/meals/categories") return { data: [["3", "Dinner"], ["4", "Lunch"]].map(([id, label]) => ({ id, type: "meal_category", attributes: { label } })) };
   throw new Error(`the stand-in has no GET ${path}`);
 }
 
@@ -209,6 +225,7 @@ beforeEach(() => {
   failReads = null;
   storedEnd = null;
   showsHidden = false;
+  filedUnder = null;
   const profile = (id: string, label: string, linked = true): Rec => ({ id, type: "category", attributes: { label, color: "#fff", linked_to_profile: linked } });
   db = {
     lists: [{ id: "5", type: "list", attributes: { label: "Groceries", color: "#2178af", kind: "shopping", hide_on_device: true, draft: false, default_grocery_list: true } }],
@@ -217,6 +234,7 @@ beforeEach(() => {
     rewards: [{ id: "21", type: "reward", attributes: { name: "Movie night", point_value: 50, respawn_on_redemption: true }, relationships: cat("11") }],
     items: [{ id: "31", type: "task_box_item", attributes: { summary: "Feed the cat", emoji_icon: "🐈", routine: false, reward_points: null } }],
     nudges: [nudge("41")],
+    recipes: [recipe("8", { summary: "Soup", description: "Boil.\nServe.", meal_category_id: "3" })],
     categories: [profile("11", "Alex"), profile("12", "Sam"), profile("13", "person.two@example.com"), profile("90", "Team", false), { id: "14", type: "category", attributes: { label: "Offchart", color: "#fff", linked_to_profile: true, selected_for_chore_chart: null } }],
   };
   vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
@@ -279,6 +297,7 @@ const creates: Array<[string, (s: Skylight, input: any) => Promise<unknown>, (s:
   ["lists.createItem", (s, i) => s.lists.previewCreateItem(asLabel(i)), async (s, i) => titled(await s.lists.createItem(asLabel(i))), { listId: "5", title: "Eggs" }],
   ["rewards.create", (s, i) => s.rewards.previewCreate(i), (s, i) => s.rewards.create(i), { title: "Ice cream", points: 20, profileIds: ["11"] }],
   ["taskBox.create", (s, i) => s.taskBox.previewCreate(i), (s, i) => s.taskBox.create(i), { title: "Water plants" }],
+  ["meals.createRecipe", (s, i) => s.meals.previewCreateRecipe(i), (s, i) => s.meals.createRecipe(i), { title: "Toast", category: "4", description: "bread\nbutter" }],
   ["messages.create", (s, i) => s.messages.previewCreate(i), (s, i) => s.messages.create(i), { text: "Shoes on" }],
 ];
 
@@ -287,6 +306,7 @@ const deletes: Array<[string, (s: Skylight) => Promise<any>, (s: Skylight, ref: 
   ["chores.delete", async (s) => { const c = (await s.chores.list({ date: day })).find((x) => x.id === "7")!; return { id: c.id, date: day, version: c.version }; }, (s, r) => s.chores.previewDelete(r), (s, r) => s.chores.delete(r)],
   ["rewards.delete", async (s) => { const r = (await s.rewards.list())[0]!; return { id: r.id, version: r.version }; }, (s, r) => s.rewards.previewDelete(r), (s, r) => s.rewards.delete(r)],
   ["taskBox.delete", async (s) => { const r = (await s.taskBox.list())[0]!; return { id: r.id, version: r.version }; }, (s, r) => s.taskBox.previewDelete(r), (s, r) => s.taskBox.delete(r)],
+  ["meals.deleteRecipe", async (s) => { const r = (await s.meals.recipes())[0]!; return { id: r.id, version: r.version }; }, (s, r) => s.meals.previewDeleteRecipe(r), (s, r) => s.meals.deleteRecipe(r)],
   ["messages.delete", async (s) => { const r = (await s.messages.list({ from: today(), to: today() }))[0]!; return { id: r.id, version: r.version }; }, (s, r) => s.messages.previewDelete(r), (s, r) => s.messages.delete(r)],
 ];
 
@@ -304,7 +324,7 @@ describe("library reads: rewards, stars, Task Box, messages, recipe text", () =>
     expect(all.balances).toEqual([{ profileId: "11", profile: "Alex", balance: 12, lifetime: 40 }, { profileId: "13", profile: "Calendar", balance: 0, lifetime: 0 }]);
     expect(all.items).toEqual([{ id: "31", title: "Feed the cat", emoji: "🐈", routine: false, points: null, version: expect.any(String) }]);
     expect(all.messages[1]).toMatchObject({ id: "42", toEveryone: false, profiles: ["Sam", "Calendar"], profileIds: ["12", "13"], from: "Alex", readAloud: true, recurring: true });
-    expect(all.recipe).toEqual({ id: "8", title: "Soup", description: "Boil.\nServe.", category: "Dinner" });
+    expect(all.recipe).toEqual({ id: "8", title: "Soup", description: "Boil.\nServe.", category: "Dinner", categoryId: "3", version: (await sky.meals.recipes())[0]!.version });
     const text = JSON.stringify(all);
     expect(text).not.toContain("storage.example.com");
     expect(text).not.toContain("person.two");
@@ -451,6 +471,7 @@ describe("library deletes", () => {
     db.chores[0]!.attributes.summary = "Dishes and pans";
     db.rewards[0]!.attributes.point_value = 60;
     db.items[0]!.attributes.routine = true;
+    db.recipes[0]!.attributes.description = "Boil.";
     db.nudges[0]!.attributes.body = "Dinner at seven";
     for (const [i, [name, , , commit]] of deletes.entries()) expect((await fail(() => commit(sky, refs[i]))).code, name).toBe("stale");
     expect(writes()).toEqual([]);
@@ -916,5 +937,63 @@ describe("rewards: edit, redeem, undo, stars", () => {
     expect((await fail(() => sky.rewards.adjustStars({ profileId: "11", by: -16, balance: 15 }))).code).toBe("not_enough_stars");
     expect((await fail(() => sky.rewards.adjustStars({ profileId: "11", by: 0, balance: 15 }))).code).toBe("bad_input");
     expect(writes()).toHaveLength(1);
+  });
+});
+
+describe("library recipes", () => {
+  const soup = async () => (await sky.meals.recipes()).find((r) => r.id === "8")!;
+
+  it("a create sends the app's form and answers with the category's name", async () => {
+    const p = await sky.meals.previewCreateRecipe({ title: " Toast ", category: "4", description: "bread\nbutter" });
+    expect(p).toMatchObject({ title: "Toast", category: { id: "4", name: "Lunch" }, description: "bread\nbutter", warnings: [] });
+    const made = await sky.meals.createRecipe({ title: " Toast ", category: "4", description: "bread\nbutter" });
+    expect(writes()).toEqual([{ method: "POST", path: "/meals/recipes", query: "?include=meal_category", body: { meal_category_id: "4", summary: "Toast", description: "bread\nbutter" } }]);
+    expect(made).toMatchObject({ title: "Toast", category: "Lunch", categoryId: "4", description: "bread\nbutter" });
+  });
+
+  it.each([
+    [{ title: "Stew" }, { summary: "Stew", description: "Boil.\nServe.", meal_category_id: "3" }],
+    [{ category: "4" }, { summary: "Soup", description: "Boil.\nServe.", meal_category_id: "4" }],
+    [{ description: "" }, { summary: "Soup", description: "", meal_category_id: "3" }],
+  ])("an update of %j keeps what it does not name, and moves the version", async (change, body) => {
+    const { id, version } = await soup();
+    const p = await sky.meals.previewUpdateRecipe({ id, version, ...change });
+    expect(p).toMatchObject({ action: "update", changes: true, item: { title: "Soup", category: "Dinner" } });
+    expect(writes()).toEqual([]);
+    const after = await sky.meals.updateRecipe({ id, version, ...change });
+    expect(writes()).toEqual([{ method: "PATCH", path: "/meals/recipes/8", query: "?include=meal_category", body }]);
+    expect(after.version).not.toBe(version);
+    expect(after.version).toBe((await soup()).version);
+  });
+
+  it("an update that changes nothing writes nothing; one that is stale, empty, lost or not stored says so", async () => {
+    const { id, version } = await soup();
+    expect(await sky.meals.updateRecipe({ id, version, title: "Soup" })).toMatchObject({ title: "Soup", version });
+    expect(await sky.meals.previewUpdateRecipe({ id, version, title: "Soup" })).toMatchObject({ changes: false });
+    expect((await fail(() => sky.meals.updateRecipe({ id, version }))).code).toBe("bad_input");
+    expect((await fail(() => sky.meals.updateRecipe({ id, version: "0", title: "Stew" }))).code).toBe("stale");
+    expect((await fail(() => sky.meals.updateRecipe({ id: "404", version, title: "Stew" }))).code).toBe("not_found");
+    expect(writes()).toEqual([]);
+    mode = "ignored";
+    expect(await fail(() => sky.meals.updateRecipe({ id, version, category: "4" }))).toMatchObject({ code: "not_confirmed", eventId: "8" });
+    mode = "lost";
+    expect(await sky.meals.updateRecipe({ id, version, title: "Stew" })).toMatchObject({ title: "Stew" });
+  });
+
+  it("a new recipe stored under another category is not_confirmed, with its id", async () => {
+    filedUnder = "3";
+    expect(await fail(() => sky.meals.createRecipe({ title: "Toast", category: "4" }))).toMatchObject({ code: "not_confirmed", eventId: "900" });
+  });
+
+  it("refuses an unknown category, a placeholder and a bad id before any write", async () => {
+    const { version } = await soup();
+    expect(await fail(() => sky.meals.createRecipe({ title: "x", category: "77" }))).toMatchObject({ code: "unknown_meal_category", ids: ["77"] });
+    expect((await fail(() => sky.meals.createRecipe({ title: "x" } as any))).code).toBe("bad_input");
+    expect((await fail(() => sky.meals.createRecipe({ title: "x", category: "3", description: "[recipe link]" }))).code).toBe("bad_input");
+    for (const id of ["8/../../x", "x/../8", "8\n"]) {
+      expect((await fail(() => sky.meals.updateRecipe({ id, version, title: "x" }))).code).toBe("bad_input");
+      expect((await fail(() => sky.meals.deleteRecipe({ id, version }))).code).toBe("bad_input");
+    }
+    expect(writes()).toEqual([]);
   });
 });
