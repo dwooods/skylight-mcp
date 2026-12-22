@@ -113,17 +113,19 @@ export interface ChoreRepeat {
 }
 
 /**
- * The rule for a repeating chore that is not a routine. Captured: daily with an end, and monthly on the
- * start's day of the month with no end.
+ * The rule for a repeating chore that is not a routine. Captured: daily with an end, weekly on the start's
+ * weekday with and without one, and monthly on the start's day of the month with no end.
  *
  * `until` is the last day it can fall on. The app sends the end of that day in local time as a UTC instant
  * (UNTIL=20261226T075959Z for Dec 25 in California), and Skylight keeps only the date, Dec 26: one day late,
  * because its own rules count the UNTIL date as included. So the picked date itself is sent here.
  */
-export function buildChoreRepeat(every: "daily" | "monthly", start: string, until?: string): ChoreRepeat {
+export function buildChoreRepeat(every: "daily" | "weekly" | "monthly", start: string, until?: string): ChoreRepeat {
   const parts = [`FREQ=${every.toUpperCase()}`, "INTERVAL=1"];
-  if (every === "monthly") parts.push(`BYMONTHDAY=${Number(start.slice(8, 10))}`);
   if (until !== undefined) parts.push(`UNTIL=${until.replaceAll("-", "")}T235959Z`);
+  // getUTCDay counts from Sunday, WEEK_DAYS from Monday.
+  if (every === "weekly") parts.push("WKST=SU", `BYDAY=${WEEK_DAYS[(new Date(`${start}T00:00:00Z`).getUTCDay() + 6) % 7]}`);
+  if (every === "monthly") parts.push(`BYMONTHDAY=${Number(start.slice(8, 10))}`);
   return { recurrenceSet: [`RRULE:${parts.join(";")}`], recurringUntil: until === undefined ? null : `${until}T23:59:59.999Z` };
 }
 
@@ -266,23 +268,30 @@ export interface ChoreChanges {
   /** One-off chores only. */
   start?: string;
   rewardPoints?: number;
+  /** HH:MM. Not for routines, whose time is part of their schedule. */
+  startTime?: string;
+  /** Profile id. Not for an Up for Grabs chore. */
+  categoryId?: string;
   /** Routines only. */
   recurrenceSet?: string[];
 }
 
 export interface ChoreEditResult {
-  /** The id to use from now on: a one-off keeps its id, a repeating chore gets a new series from the edited day on. */
+  /** The id to use from now on. A repeating chore edited after its first day gets a new series from that day on. */
   newId: string | null;
   summary: string | null;
   start: string | null;
+  startTime: string | null;
+  categoryId: string | null;
   rewardPoints: number | null;
   recurrenceSet: string[] | null;
 }
 
 /**
  * Edit a chore: `PUT /chores/{id as listed}` with a flat body holding only what changes. Captured: title, stars
- * and date on a one-off; stars on a repeating chore; title and weekly schedule on a routine. Editing a repeating
- * chore ends the old series the day before and starts a new one, so earlier days keep their old values.
+ * and date on a one-off; stars, time and person on a repeating chore; title and weekly schedule on a routine.
+ * Editing a repeating chore ends the old series the day before and starts a new one, so earlier days keep their
+ * old values. Editing its first day leaves no earlier days, and the series keeps its id.
  */
 export async function updateChore(choreId: string, changes: ChoreChanges): Promise<ChoreEditResult> {
   const client = getClient();
@@ -290,13 +299,18 @@ export async function updateChore(choreId: string, changes: ChoreChanges): Promi
   if (changes.summary !== undefined) body.summary = changes.summary;
   if (changes.rewardPoints !== undefined) body.reward_points = changes.rewardPoints;
   if (changes.start !== undefined) body.start = changes.start;
+  if (changes.startTime !== undefined) body.start_time = changes.startTime;
+  if (changes.categoryId !== undefined) body.category_id = changes.categoryId;
   if (changes.recurrenceSet !== undefined) body.recurrence_set = changes.recurrenceSet;
   const res = await client.request<{ data?: Partial<ChoreResource> }>(`/api/frames/{frameId}/chores/${choreId}`, { method: "PUT", body });
   const a: Partial<ChoreResource["attributes"]> = res.data?.attributes ?? {};
+  const category = res.data?.relationships?.category?.data?.id;
   return {
     newId: res.data?.id === undefined ? null : String(res.data.id),
     summary: a.summary ?? null,
     start: a.start ?? null,
+    startTime: a.start_time?.slice(0, 5) ?? null,
+    categoryId: category === undefined || category === null ? null : String(category),
     rewardPoints: a.reward_points ?? null,
     recurrenceSet: a.recurrence_set ?? null,
   };

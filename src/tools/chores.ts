@@ -10,6 +10,9 @@ import { getConfig } from "../config.js";
 const reply = (text: string) => ({ content: [{ type: "text" as const, text }] });
 const refuse = (text: string) => ({ ...reply(`${text} Nothing was changed.`), isError: true as const });
 
+const isClockTime = (time: string): boolean => /^([01]\d|2[0-3]):[0-5]\d$/.test(parseTime(time));
+const BAD_TIME = "time must be a clock time like '10:00 AM' or '14:30'.";
+
 const CHORE_DATE = z.string().optional().describe("The chore's day as get_chores shows it (YYYY-MM-DD). Only needed for an id with no date in it, when the chore is over a month old or more than two months ahead.");
 
 /** Reads the chore an id names, because an id alone does not say whether the chore repeats. */
@@ -164,14 +167,14 @@ Returns chores with their assignees, due dates, and completion status.`,
   // create_chore tool
   server.tool(
     "create_chore",
-    `Add a chore to Skylight: one-off, or repeating daily or monthly.
+    `Add a chore to Skylight: one-off, or repeating daily, weekly or monthly.
 
 Use this when the user wants to:
 - Add a task like "empty the dishwasher" on a date, for a family member
 - Put up a chore anyone can take ("Up for Grabs")
-- Add a chore that repeats every day, or on the same day of every month
+- Add a chore that repeats every day, on the same weekday every week, or on the same day of every month
 
-Give an assignee, or upForGrabs: true (not both): Skylight rejects a chore with neither. For chores on chosen weekdays use create_routine; every-other-day, "4th Friday" and "from the date completed" repeats are not supported.
+Give an assignee, or upForGrabs: true (not both): Skylight rejects a chore with neither. For several weekdays use create_routine, or one weekly chore per weekday; every-other-day, "4th Friday" and "from the date completed" repeats are not supported.
 
 The chore will appear on the Skylight display.`,
     {
@@ -195,13 +198,14 @@ The chore will appear on the Skylight display.`,
         .describe("Reward points (stars) for completing this chore"),
       description: z.string().optional().describe("Longer notes shown with the chore"),
       emojiIcon: z.string().optional().describe("Optional emoji"),
-      repeat: z.enum(["daily", "monthly"]).optional().describe("'daily', or 'monthly' on the start date's day of the month (a month without that day is skipped)"),
+      repeat: z.enum(["daily", "weekly", "monthly"]).optional().describe("'daily', 'weekly' on the start date's weekday, or 'monthly' on the start date's day of the month (a month without that day is skipped)"),
       repeatUntil: z.string().optional().describe("Last day it can repeat on (YYYY-MM-DD). Left out: no end. Only with repeat."),
     },
     async ({ summary, date, time, assignee, upForGrabs, rewardPoints, description, emojiIcon, repeat, repeatUntil }) => {
       try {
         const config = getConfig();
         const choreDate = date ? parseDate(date, config.timezone) : getTodayDate(config.timezone);
+        if (time !== undefined && !isClockTime(time)) return refuse(BAD_TIME);
         if (upForGrabs === (assignee !== undefined)) return refuse("Give either an assignee or upForGrabs: true.");
         if (upForGrabs && repeat) return refuse("An Up for Grabs chore can only be a one-off here: a repeating one has not been captured.");
         if (repeatUntil !== undefined && !repeat) return refuse("repeatUntil needs repeat.");
@@ -249,24 +253,24 @@ The chore will appear on the Skylight display.`,
   // update_chore tool
   server.tool(
     "update_chore",
-    `Change a chore's title, stars or date, or a routine's weekly schedule.
+    `Change a chore's title, stars, date, time or person, or a routine's weekly schedule.
 
 What can change depends on the chore:
-- One-off chore: summary, rewardPoints, date.
-- Repeating chore: summary, rewardPoints.
+- One-off chore: summary, rewardPoints, time, assignee, date.
+- Repeating chore: summary, rewardPoints, time, assignee.
 - Routine: summary, rewardPoints, and the weekly schedule (days plus timeOfDay, together).
 
-For a repeating chore or routine the change applies to the day the id names and every later day. Earlier days keep the old values, and the chore gets a NEW id, which the reply gives. Changing a routine's schedule can reset its streak history, so it needs acknowledgeReset: true after the user agrees.
+For a repeating chore or routine the change applies to the day the id names and every later day. Earlier days keep the old values, and the chore usually gets a NEW id, which the reply gives. Changing a routine's schedule can reset its streak history, so it needs acknowledgeReset: true after the user agrees.
 
-Not supported here: changing the time or the assignee. Make that change in the Skylight app. To mark a chore done use complete_chore.`,
+Not supported here: removing a time, changing the person of an Up for Grabs chore, or putting a chore up for grabs. Make those changes in the Skylight app. To mark a chore done use complete_chore.`,
     {
       choreId: z.string().describe("ID of the chore, from get_chores"),
       choreDate: CHORE_DATE,
       summary: z.string().optional().describe("New chore description"),
       status: z.enum(["pending", "completed"]).optional().describe("Not supported: use complete_chore to mark a chore done or not done"),
       date: z.string().optional().describe("One-off chores only: new due date (YYYY-MM-DD or 'today', 'tomorrow')"),
-      time: z.string().nullable().optional().describe("Not supported: change the time in the Skylight app"),
-      assignee: z.string().nullable().optional().describe("Not supported: change the assignee in the Skylight app"),
+      time: z.string().optional().describe("New due time (e.g. '10:00 AM', '14:30'). Not for routines: use timeOfDay."),
+      assignee: z.string().optional().describe("New family member's exact profile name. Not for routines or Up for Grabs chores."),
       rewardPoints: z.number().int().min(1).optional().describe("New reward points (stars)"),
       days: z.array(z.enum(WEEK_DAYS as unknown as [string, ...string[]])).optional().describe("Routines only: weekdays it repeats on (MO TU WE TH FR SA SU). Give with timeOfDay."),
       timeOfDay: z.enum(["morning", "afternoon", "evening"]).optional().describe("Routines only: 'In the' part of day. Give with days."),
@@ -277,15 +281,17 @@ Not supported here: changing the time or the assignee. Make that change in the S
         if (status !== undefined) {
           return refuse("update_chore cannot change completion: Skylight records completions on a separate endpoint, and sending a status here does not award stars or update streaks. Use complete_chore with the chore's id from get_chores.");
         }
-        if (time !== undefined || assignee !== undefined) return refuse("The time and the assignee cannot be changed here: how the app sends those has not been captured. Change them in the Skylight app.");
+        if (time !== undefined && !isClockTime(time)) return refuse(BAD_TIME);
         if ((days === undefined) !== (timeOfDay === undefined)) return refuse("Give days and timeOfDay together to change a schedule.");
         if (days !== undefined && days.length === 0) return refuse("days cannot be empty.");
-        if (summary === undefined && rewardPoints === undefined && date === undefined && days === undefined) return refuse("Nothing to change: give a summary, rewardPoints, a date, or days with timeOfDay.");
+        if (summary === undefined && rewardPoints === undefined && date === undefined && time === undefined && assignee === undefined && days === undefined) return refuse("Nothing to change: give a summary, rewardPoints, a date, a time, an assignee, or days with timeOfDay.");
 
         const loaded = await loadChore(choreId, choreDate);
         if ("missing" in loaded) return refuse(loaded.missing);
         const { chore, what } = loaded;
         if (date !== undefined && chore.recurring) return refuse(`${what} repeats, and only a one-off chore's date can be changed here.`);
+        if (chore.routine && (time !== undefined || assignee !== undefined)) return refuse(`${what}: how the app changes a routine's person has not been captured, and its time is set by days with timeOfDay.`);
+        if (loaded.upForGrabs && assignee !== undefined) return refuse(`${what} is up for grabs, and how the app gives one to a person has not been captured. Do it in the Skylight app.`);
         if (days !== undefined && !chore.routine) return refuse(`${what} is not a routine, so days and timeOfDay do not apply.`);
         if (days !== undefined && !acknowledgeReset) {
           return refuse("Changing the schedule of a routine can reset its streak history, and Skylight gives the chore a new id. Tell the user, and call again with acknowledgeReset: true after they agree.");
@@ -295,6 +301,8 @@ Not supported here: changing the time or the assignee. Make that change in the S
         if (summary !== undefined) changes.summary = summary;
         if (rewardPoints !== undefined) changes.rewardPoints = rewardPoints;
         if (date !== undefined) changes.start = parseDate(date, getConfig().timezone);
+        if (time !== undefined) changes.startTime = parseTime(time);
+        if (assignee !== undefined) changes.categoryId = (await resolveProfile(assignee)).id;
         if (days !== undefined && timeOfDay !== undefined) changes.recurrenceSet = [buildWeeklyRule(days as typeof WEEK_DAYS[number][], timeOfDay)];
         const result = await updateChore(choreId, changes);
 
@@ -303,12 +311,15 @@ Not supported here: changing the time or the assignee. Make that change in the S
           changes.summary !== undefined && result.summary !== changes.summary && "title",
           changes.rewardPoints !== undefined && result.rewardPoints !== changes.rewardPoints && "stars",
           changes.start !== undefined && result.start !== changes.start && "date",
+          changes.startTime !== undefined && result.startTime !== changes.startTime && "time",
+          changes.categoryId !== undefined && result.categoryId !== changes.categoryId && "person",
         ].filter(Boolean);
         if (missed.length) lines.push(`Warning: Skylight accepted the request, but its answer does not show the new ${missed.join(", ")}. Check get_chores.`);
         if (result.recurrenceSet && days !== undefined) lines.push(`Schedule: ${result.recurrenceSet.join("; ")}`);
         if (chore.recurring) {
           lines.push(`Changed from ${chore.date} on; earlier days are as they were.`);
-          lines.push(result.newId ? `Skylight re-keyed this chore: the series id is now ${result.newId}. Ids from before this edit are stale; run get_chores again.` : "Run get_chores again; ids may have changed.");
+          if (result.newId === chore.seriesId) lines.push("The chore keeps its id.");
+          else lines.push(result.newId ? `Skylight re-keyed this chore: the series id is now ${result.newId}. Ids from before this edit are stale; run get_chores again.` : "Run get_chores again; ids may have changed.");
         }
         return reply(lines.join("\n"));
       } catch (error) {

@@ -3,10 +3,10 @@
 //   node scripts/library-household-live-check.mjs              everything except messages
 //   node scripts/library-household-live-check.mjs --message    also sends one message, which SHOWS ON EVERY DEVICE
 //
-// WRITES, each read back, all undone by the end: chores about 60 days ahead (a one-off, an Up for Grabs, a
-// daily one with an end and a weekly routine; days are marked done and not done, edited and skipped), one reward and one Task Box template, all for the first profile and
-// all titled "Live check, delete me". Nothing that was there before is changed.
-// With --list it also makes a list of that name with one item. The library cannot delete lists yet, so you delete that one in the app.
+// WRITES, each read back, all undone by the end: chores about 60 days ahead (a one-off, an Up for Grabs, a daily
+// and a weekly one with an end, and a weekly routine; days are marked done and not done, edited and skipped), one
+// reward and one Task Box template, all for the first profile and all titled "Live check, delete me". Nothing that
+// was there before is changed. With --list it also makes a list of that name with one item, and deletes both.
 // Uses the stored sign-in (macOS Keychain) and the settings file written by `init`.
 // Prints pass/fail, counts and error codes only: no id, name or text of yours, so the output is safe to paste.
 import { createSkylight } from "../dist/lib.js";
@@ -32,7 +32,7 @@ if (!profile) { console.error("Needs at least one profile."); process.exit(2); }
 const profileIds = [profile.id];
 const chores = () => sky.chores.list({ from: date, to: end });
 const mine = async () => (await chores()).filter((c) => c.title === TITLE);
-if ((await mine()).length || (await sky.rewards.list()).some((r) => r.title === TITLE) || (await sky.taskBox.list()).some((t) => t.title === TITLE)) {
+if ((await mine()).length || (await sky.rewards.list()).some((r) => r.title === TITLE) || (await sky.taskBox.list()).some((t) => t.title === TITLE) || (await sky.lists.list()).some((l) => l.label === TITLE)) {
   console.error(`Something titled "${TITLE}" is already there. Delete it in the Skylight app first. Nothing was written.`);
   process.exit(1);
 }
@@ -102,6 +102,14 @@ await step("reward", async () => {
   check((await sky.rewards.delete({ id: r.id, version: r.version })).deleted, "rewards.delete read back gone");
 });
 
+await step("weekly chore", async () => {
+  let [c] = await sky.chores.create({ title: TITLE, date, profileIds, repeat: { every: "week", until: dateIn(66) } });
+  check(c.recurring && (await mine()).length === 1, "a weekly chore falls once in its first week");
+  c = await sky.chores.update({ id: c.id, date, version: c.version, time: "10:00" });
+  check(c.time?.slice(0, 5) === "10:00", "chores.update changed its time");
+  check((await sky.chores.delete({ id: c.id, date, version: c.version, scope: "future" })).deleted, "scope future read back gone");
+});
+
 await step("Task Box", async () => {
   const t = await sky.taskBox.create({ title: TITLE, points: 1 });
   check(t.points === 1 && !t.routine, "taskBox.create stored the template");
@@ -126,9 +134,12 @@ if (process.argv.includes("--list")) {
     check(i.done && i.label === "Two", "lists.updateItem renamed and checked off");
     i = await sky.lists.updateItem({ listId: l.id, id: i.id, version: i.version, section: "Live check" });
     check(i.done && i.section === "Live check", "lists.updateItem moved it to a section");
-    console.log(`info delete the list "${TITLE}" in the Skylight app`);
+    check((await sky.lists.deleteItems({ listId: l.id, items: [{ id: i.id, version: i.version }] })).deleted && (await sky.lists.items(l.id)).length === 0, "lists.deleteItems read back gone");
+    l = await sky.lists.update({ id: l.id, version: l.version, kind: "other", hidden: true });
+    check(l.kind === "other" && l.hidden, "lists.update hid the list and made it type Other");
+    check((await sky.lists.delete({ id: l.id, version: l.version })).deleted, "lists.delete read back gone");
   });
-} else console.log("info lists were not written; add --list to check them (you delete the test list in the app afterwards)");
+} else console.log("info lists were not written; add --list to check them (the test list is deleted again)");
 
 if (process.argv.includes("--message")) {
   await step("message", async () => {
@@ -151,6 +162,9 @@ await step("clean-up", async () => {
   for (const t of await sky.taskBox.list()) if (t.title === TITLE) await sky.taskBox.delete({ id: t.id, version: t.version });
   if (process.argv.includes("--message")) {
     for (const m of await sky.messages.list({ from: dateIn(-1), to: dateIn(0) })) if (m.text.startsWith(TITLE)) await sky.messages.delete({ id: m.id, version: m.version });
+  }
+  if (process.argv.includes("--list")) {
+    for (const l of await sky.lists.list()) if (l.label === TITLE) await sky.lists.delete({ id: l.id, version: l.version });
   }
   check((await chores()).length === choresBefore, "the chore count is back to what it was");
 });

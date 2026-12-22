@@ -111,11 +111,16 @@ describe("create_chore", () => {
     expect(r.text).toContain("Warning");
     await call("create_chore", { summary: "Dishes", date: "2026-11-09", assignee: "Jordan", repeat: "monthly" });
     expect(writes(seen)[2].body).toMatchObject({ recurrence_set: ["RRULE:FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=9"], recurring_until: null });
+    // 2026-11-09 is a Monday, 2026-11-15 a Sunday. Part order as captured, with and without an end.
+    await call("create_chore", { summary: "Dishes", date: "2026-11-09", assignee: "Jordan", repeat: "weekly" });
+    await call("create_chore", { summary: "Dishes", date: "2026-11-15", assignee: "Jordan", repeat: "weekly", repeatUntil: "2026-11-30" });
+    expect(writes(seen)[3].body).toMatchObject({ routine: false, recurrence_set: ["RRULE:FREQ=WEEKLY;INTERVAL=1;WKST=SU;BYDAY=MO"], recurring_until: null });
+    expect(writes(seen)[4].body).toMatchObject({ recurrence_set: ["RRULE:FREQ=WEEKLY;INTERVAL=1;UNTIL=20261130T235959Z;WKST=SU;BYDAY=SU"], recurring_until: "2026-11-30T23:59:59.999Z" });
   });
 
   it("refuses combinations that were never captured, and writes nothing", async () => {
     const seen = stub();
-    for (const args of [{ assignee: "Jordan", upForGrabs: true }, { upForGrabs: true, repeat: "daily" }, { assignee: "Jordan", repeatUntil: "2026-11-12" }, { assignee: "Jordan", repeat: "daily", repeatUntil: "2026-11-08" }, { assignee: "Jordan", repeat: "weekly" }]) {
+    for (const args of [{ assignee: "Jordan", upForGrabs: true }, { upForGrabs: true, repeat: "daily" }, { assignee: "Jordan", repeatUntil: "2026-11-12" }, { assignee: "Jordan", repeat: "daily", repeatUntil: "2026-11-08" }, { assignee: "Jordan", repeat: "yearly" }]) {
       expect((await call("create_chore", { summary: "Dishes", date: "2026-11-09", ...args })).isError).toBe(true);
     }
     expect(writes(seen)).toEqual([]);

@@ -18,7 +18,7 @@
  * and a commit with identical arguments that share one check (src/lib-writes.ts); meals likewise
  * (src/lib-meal-writes.ts); and subscribed feeds: add, remove, set whose they are (src/lib-feeds.ts).
  * Chores, lists, rewards, the Task Box and messages are in src/lib-household.ts, on the same contract.
- * List writes, label deletes, account-calendar management and login are deliberately not exported.
+ * Label deletes, account-calendar management and login are deliberately not exported.
  *
  * Honest limit: an importer holds a live bearer token and can do whatever the token
  * allows. These guards stop accidents and token leakage, not a malicious importer.
@@ -124,6 +124,8 @@ export type {
   CreateChoreInput,
   CreateListInput,
   CreateListItemInput,
+  DeleteListItemsInput,
+  DeleteListItemsPreview,
   CreateMessageInput,
   CreateRewardInput,
   CreateRoutineInput,

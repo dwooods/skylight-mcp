@@ -67,10 +67,13 @@ export interface ChoreResource {
 }
 
 // List types
+/** Grocery, To Do and Other in the app. */
+export type ListKind = "shopping" | "to_do" | "other";
+
 export interface ListAttributes {
   label: string;
   color: string | null;
-  kind: "shopping" | "to_do";
+  kind: ListKind;
   default_grocery_list: boolean;
   hide_on_device?: boolean;
   draft?: boolean;
@@ -228,7 +231,7 @@ export interface CreateTaskBoxItemRequest {
 export interface ListForm {
   label: string;
   color: string | null;
-  kind: "shopping" | "to_do";
+  kind: ListKind;
   default_grocery_list: boolean;
   hide_on_device: boolean;
   draft: boolean;
