@@ -137,7 +137,13 @@ describe("plan_week_meals", () => {
     const grocery: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (u: string, i?: RequestInit) => {
       if (String(u).includes("/meals/sittings") && i?.method === "POST") bodies.push(JSON.parse(String(i.body)));
-      if (String(u).includes("/add_to_grocery_list")) grocery.push(String(u));
+      if (i?.method === "POST" && !String(u).includes("/meals/sittings")) grocery.push(`${new URL(String(u)).pathname.split("/").slice(4).join("/")} ${String(i.body)}`);
+      const answer = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
+      if (String(u).includes("/meals/recipes/9?")) return answer({ data: { id: "9", attributes: { summary: "Soup", description: "milk\nbread" } } });
+      if (String(u).includes("/add_to_grocery_list")) return answer({ meta: { auto_creation_intent_id: 77 } });
+      if (String(u).endsWith("/created_list_items")) return answer({ data: ["milk", "bread"].map((label, n) => ({ id: `50${n}`, attributes: { label, draft: true } })) });
+      if (String(u).endsWith("/bulk_approve")) return answer({ data: [] });
+      if (String(u).endsWith("/auto_creation_intents/77")) return answer({ data: { attributes: { status: "ready_for_draft_review" }, relationships: { list: { data: { id: "5" } } } } });
       return route(u, i);
     }));
     const { text: out } = await text(await handleMcpRequest(call("plan_week_meals", {
@@ -149,8 +155,11 @@ describe("plan_week_meals", () => {
       { date: "2026-11-04", meal_category_id: "12", summary: "Fajitas" },
       { date: "2026-11-06", meal_category_id: "12", meal_recipe_id: "9" },
     ]);
-    expect(grocery).toHaveLength(1);
-    expect(out).toContain("ingredients added to grocery list");
+    expect(grocery).toEqual([
+      'meals/recipes/9/add_to_grocery_list {"draft":true}',
+      'auto_creation_intents/77/created_list_items/bulk_approve {"ids":["500","501"]}',
+    ]);
+    expect(out).toContain("added to grocery list: milk, bread");
   });
 
   it("sets note and instructions after creating, sending the meal's own category and leaving other fields alone", async () => {

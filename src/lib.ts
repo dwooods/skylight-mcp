@@ -93,7 +93,7 @@ import {
 
 export type { AddFeedOptions, AddFeedPreview, AddFeedResult, FeedDto, RemoveFeedPreview, SetFeedPeoplePreview } from "./lib-feeds.js";
 export type { FeedAddressReason } from "./api/endpoints/source-calendars.js";
-export type { CreateRecipeInput, RecipeCreatePreview, RecipeDetailDto, RecipeDto, RecipeUpdatePreview, UpdateRecipeInput } from "./lib-recipes.js";
+export type { CreateRecipeInput, RecipeCreatePreview, RecipeDetailDto, RecipeDto, RecipeGroceriesInput, RecipeGroceriesPreview, RecipeUpdatePreview, UpdateRecipeInput } from "./lib-recipes.js";
 export type {
   CreateEventInput,
   CreatePreview,

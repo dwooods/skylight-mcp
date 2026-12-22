@@ -13,13 +13,14 @@
 
 import { z } from "zod";
 import { checkMealText } from "../utils/meal-text.js";
+import { recipeGroceries } from "../utils/recipe-groceries.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { resolveProfileIds } from "../api/endpoints/categories.js";
 import { getCalendarEvents } from "../api/endpoints/calendar.js";
 import { getChores, isChoreDone, isChoreSkipped } from "../api/endpoints/chores.js";
 import { getListWithItems, getLists } from "../api/endpoints/lists.js";
 import {
-  addRecipeToGroceryList,
+  approveGroceryDraft,
   createMealSitting,
   findMealSitting,
   getMealCategories,
@@ -285,7 +286,7 @@ Parameters:
   - description: the app's "Instructions or ingredients" field (2000 characters max)
   note and description are written with a second request per meal after it is created; if that second step fails the reply says the meal was added but its note or instructions were not.
 - dryRun: report the plan without writing. Default false.
-- addRecipesToGroceryList: for entries with a recipeId, also push that recipe's ingredients to the grocery list. Default false.`,
+- addRecipesToGroceryList: for entries with a recipeId, also put every ingredient Skylight picks out of that recipe on the grocery list, without a review and without skipping items already there (a few seconds per recipe). To choose items, use add_recipe_to_grocery_list instead. Default false.`,
     {
       meals: z
         .array(
@@ -395,8 +396,9 @@ Parameters:
             let extra = "";
             if (addRecipesToGroceryList && r.recipeId) {
               try {
-                await addRecipeToGroceryList(r.recipeId);
-                extra = ", ingredients added to grocery list";
+                const draft = await recipeGroceries(r.recipeId);
+                await approveGroceryDraft(draft.id, draft.items.map((i) => i.id));
+                extra = `, added to grocery list: ${draft.items.map((i) => i.attributes.label).join(", ")}`;
               } catch (e) {
                 extra = `, grocery push failed: ${e instanceof Error ? e.message : String(e)}`;
               }

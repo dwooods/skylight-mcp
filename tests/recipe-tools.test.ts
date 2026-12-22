@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { SkylightClient } from "../src/api/client.js";
+import { groceryDraftPolicy } from "../src/api/endpoints/meals.js";
 import { runWithContext } from "../src/context.js";
 import { registerTools } from "../src/tools/registry.js";
 
@@ -27,6 +28,9 @@ async function call(name: string, args: Record<string, unknown>): Promise<{ text
 
 let writes: Array<{ method: string; path: string; body: unknown }>;
 let requests: number;
+let status: string[];
+let text: string;
+const item = (id: string, label: string, draft?: boolean, state = "pending") => ({ id, type: "list_item", attributes: { label, status: state, section: label === "milk" ? "Dairy" : "Bakery", draft } });
 const stored = (id: string, form: { summary: string; description: string; meal_category_id: string }) => ({
   id, type: "meal_recipe", attributes: { summary: form.summary, description: form.description }, relationships: { meal_category: { data: { id: form.meal_category_id, type: "meal_category" } } },
 });
@@ -34,6 +38,9 @@ const stored = (id: string, form: { summary: string; description: string; meal_c
 beforeEach(() => {
   writes = [];
   requests = 0;
+  groceryDraftPolicy.delayMs = 0;
+  status = ["processing", "ready_for_draft_review"];
+  text = "water\nsalt";
   vi.stubGlobal("fetch", vi.fn(async (u: string, init?: RequestInit) => {
     requests++;
     const url = new URL(String(u));
@@ -43,9 +50,15 @@ beforeEach(() => {
     const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
     if (method !== "GET") writes.push({ method, path: path + url.search, body });
     if (path === "/meals/categories") return json({ data: [["12", "Dinner"], ["13", "Lunch"]].map(([id, label]) => ({ id, type: "meal_category", attributes: { label } })) });
+    if (path.endsWith("/add_to_grocery_list")) return json({ meta: { auto_creation_intent_id: 77 } });
+    if (path === "/auto_creation_intents/77") return json({ data: { attributes: { status: status.length > 1 ? status.shift() : status[0] }, relationships: { list: { data: { id: "5", type: "list" } } } } });
+    // bagels were added before: an approved item of the same draft is not offered again.
+    if (path === "/auto_creation_intents/77/created_list_items") return json({ data: [item("1", "milk", true), item("2", "bread", true), item("3", "bagels", false)] });
+    if (path.endsWith("/bulk_approve")) return json({ data: [] });
+    if (path === "/lists/5") return json({ data: { id: "5", type: "list", attributes: { label: "Groceries", kind: "shopping" } }, included: [item("8", "Milk"), item("9", "Bread", undefined, "completed")] });
     if (method === "DELETE") return json({ meta: { deleted_sitting_ids: [] } });
     if (body) return json({ data: stored(path.split("/")[3] ?? "900", body) });
-    return json({ data: stored("8", { summary: "Soup", description: "water\nsalt", meal_category_id: "12" }) });
+    return json({ data: stored("8", { summary: "Soup", description: text, meal_category_id: "12" }) });
   }));
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -88,6 +101,38 @@ describe("recipe tools", () => {
     expect(writes).toEqual([]);
     await call("delete_recipe", { recipeId: "8", confirm: true });
     expect(writes).toEqual([{ method: "DELETE", path: "/meals/recipes/8?apply_to_sittings=", body: undefined }]);
+  });
+
+  const START = { method: "POST", path: "/meals/recipes/8/add_to_grocery_list", body: { draft: true } };
+  const approve = (...ids: string[]) => ({ method: "POST", path: "/auto_creation_intents/77/created_list_items/bulk_approve", body: { ids } });
+
+  it("add_recipe_to_grocery_list shows what Skylight picked, then adds exactly that draft", async () => {
+    const p = await call("add_recipe_to_grocery_list", { recipeId: "8" });
+    expect(p.text).toContain("Preview only");
+    expect(p.text).toContain("- milk (Dairy) [already on the list]\n- bread (Bakery)\n");
+    expect(p.text).not.toContain("bagels");
+    expect(p.text).toContain('draftId: "77"');
+    expect(writes).toEqual([START]);
+    const done = await call("add_recipe_to_grocery_list", { recipeId: "8", draftId: "77", skip: ["MILK"], confirm: true });
+    expect(done).toEqual({ isError: false, text: 'Added to "Groceries": bread.' });
+    expect(writes).toEqual([START, approve("2")]);
+  });
+
+  it("confirm without a draft drafts and adds in one go", async () => {
+    await call("add_recipe_to_grocery_list", { recipeId: "8", confirm: true });
+    expect(writes).toEqual([START, approve("1", "2")]);
+  });
+
+  it("adds nothing when a skipped name is unknown, all are skipped, Skylight is not done, or the recipe has no text", async () => {
+    const add = (more: object) => call("add_recipe_to_grocery_list", { recipeId: "8", draftId: "77", confirm: true, ...more });
+    expect((await add({ skip: ["mlik"] })).text).toContain('Nothing was added: skip names "mlik"');
+    expect((await add({ skip: ["milk", "bread"] })).isError).toBe(true);
+    status = ["processing"];
+    expect((await add({})).text).toContain("still reading");
+    expect((await add({ draftId: "77/../9" })).isError).toBe(true);
+    text = "";
+    expect((await add({ draftId: undefined })).text).toContain("no text");
+    expect(writes).toEqual([]);
   });
 
   it("a recipe ID that is not a number never reaches a URL", async () => {

@@ -31,7 +31,7 @@ import {
   createRecipe,
   updateRecipe,
   deleteRecipe,
-  addRecipeToGroceryList,
+  approveGroceryDraft,
   getMealSittingsWithProfiles,
   mealProfileNames,
   createMealSitting,
@@ -46,6 +46,8 @@ import {
 } from "../api/endpoints/meals.js";
 import { parseDate, formatDateForDisplay, getTodayDate, getDateOffset } from "../utils/dates.js";
 import { addDays } from "../utils/schedule.js";
+import { recipeGroceries } from "../utils/recipe-groceries.js";
+import { getListWithItems } from "../api/endpoints/lists.js";
 import { resolveProfileIds } from "../api/endpoints/categories.js";
 import { formatErrorForMcp } from "../utils/errors.js";
 import { getConfig } from "../config.js";
@@ -266,40 +268,49 @@ Parameters:
   // add_recipe_to_grocery_list tool
   server.tool(
     "add_recipe_to_grocery_list",
-    `Add a recipe's ingredients to the grocery list - Plus subscription required.
+    `Put a saved recipe's ingredients on the household's grocery list - Plus subscription required. Skylight itself picks the items out of the recipe's text and sorts them into sections, which takes a few seconds.
 
-Use this when:
-- Planning to make a recipe and need to buy ingredients
-- Adding meal ingredients to shopping list
+Without confirm: true it only shows the picked items (they wait in Skylight, on no list) and returns a draft ID. Show them to the user, then call again with that draftId and confirm: true. It shows on the family's display, so get an explicit yes first.
 
 Parameters:
 - recipeId (required): ID of the recipe
+- draftId: The draft ID from the preview, to add exactly the items shown
+- skip: Items to leave out, by the names the preview gave (all items of that name)
+- confirm: must be true to add
 
-Returns: Confirmation that ingredients were added.`,
+Adding a recipe twice puts its items on the list twice; the preview marks items already there.`,
     {
       recipeId: z.string().describe("ID of the recipe"),
+      draftId: z.string().optional().describe("Draft ID from the preview"),
+      skip: z.array(z.string()).max(200).optional().describe("Names of picked items to leave out"),
+      confirm: z.boolean().optional().default(false).describe("Must be true to add; otherwise only a preview is returned"),
     },
-    async ({ recipeId }) => {
+    async ({ recipeId, draftId, skip, confirm }) => {
+      const reply = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], ...(isError ? { isError } : {}) });
       try {
-        await addRecipeToGroceryList(recipeId);
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: `Added recipe ingredients to grocery list`,
-            },
-          ],
-        };
+        const draft = await recipeGroceries(recipeId, draftId);
+        const { list, items: listed } = await getListWithItems(draft.listId);
+        const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+        const unknown = (skip ?? []).filter((s) => !draft.items.some((i) => same(i.attributes.label, s)));
+        const chosen = draft.items.filter((i) => !(skip ?? []).some((s) => same(i.attributes.label, s)));
+        const lines = draft.items.map((i) => {
+          const a = i.attributes;
+          const already = listed.some((l) => l.attributes.status !== "completed" && same(l.attributes.label, a.label));
+          return `- ${a.label}${a.section ? ` (${a.section})` : ""}${already ? " [already on the list]" : ""}${chosen.includes(i) ? "" : " [skipped]"}`;
+        });
+        const again = `draftId: "${draft.id}"`;
+        if (unknown.length > 0) return reply(`Nothing was added: skip names ${unknown.map((s) => `"${s}"`).join(", ")}, not among the picked items:\n${lines.join("\n")}\nCall again with ${again}.`, true);
+        if (chosen.length === 0) return reply("Nothing was added: every item is skipped.", true);
+        const label = list.attributes.label;
+        if (!confirm) return reply(`Preview only, nothing added to "${label}". Skylight picked:\n${lines.join("\n")}\nTo add them, call again with ${again} and confirm: true after the user says yes.`);
+        await approveGroceryDraft(draft.id, chosen.map((i) => i.id));
+        return reply(`Added to "${label}": ${chosen.map((i) => i.attributes.label).join(", ")}.`);
       } catch (error) {
-        return {
-          content: [{ type: "text" as const, text: formatErrorForMcp(error) }],
-          isError: true,
-        };
+        return reply(`${formatErrorForMcp(error)}${confirm ? "\nCheck get_list_items before trying again." : ""}`, true);
       }
     }
   );
 
-  // get_meal_sittings tool
   server.tool(
     "get_meal_sittings",
     `Get scheduled meals for a date range - Plus subscription required.

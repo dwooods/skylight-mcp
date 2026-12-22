@@ -1,6 +1,7 @@
 import { getClient } from "../client.js";
 import { cachedLookup } from "../lookup-cache.js";
 import { addDays } from "../../utils/schedule.js";
+import type { ListItemResource } from "../types.js";
 
 // Meal types
 export interface MealCategoryResource {
@@ -163,15 +164,58 @@ export async function deleteRecipe(recipeId: string): Promise<void> {
   await getClient().request(recipePath(recipeId), { method: "DELETE", params: { apply_to_sittings: "" } });
 }
 
+/** How long to wait for Skylight to read a recipe's ingredients. It took about a second when captured. */
+export const groceryDraftPolicy = { checks: 20, delayMs: 1000 };
+
 /**
- * Add recipe ingredients to grocery list
+ * The grocery items Skylight read from a recipe's text. They wait as drafts: a list does not show them
+ * until they are approved, and one never approved stays out of sight (both seen 2026-12-22).
  */
-export async function addRecipeToGroceryList(recipeId: string): Promise<void> {
-  const client = getClient();
-  await client.post(
-    `${recipePath(recipeId)}/add_to_grocery_list`,
-    {}
-  );
+export interface GroceryDraft {
+  id: string;
+  /** `processing`, `ready_for_draft_review`, `partially_approved` and `approved` have been seen. */
+  status: string | null;
+  /** The list they go to: the household's grocery list. */
+  listId: string | null;
+  items: ListItemResource[];
+}
+
+const INTENTS = "/api/frames/{frameId}/auto_creation_intents";
+function draftPath(id: string): string {
+  if (!/^\d{1,12}$/.test(id)) throw new Error("Draft ID must be numeric (see add_recipe_to_grocery_list).");
+  return `${INTENTS}/${id}`;
+}
+
+/** Ask Skylight to read a recipe's ingredients, as the app's Add to Grocery List does. Resolves with the draft's id. */
+export async function startGroceryDraft(recipeId: string): Promise<string> {
+  const response = await getClient().post<{ meta?: { auto_creation_intent_id?: string | number } }>(`${recipePath(recipeId)}/add_to_grocery_list`, { draft: true });
+  const id = response?.meta?.auto_creation_intent_id;
+  if (id === undefined || id === null) throw new Error("Skylight accepted the request but named no draft. Nothing is on the grocery list.");
+  return String(id);
+}
+
+/** Read a draft, waiting while Skylight is still working on it. The items are read only once it has finished. */
+export async function readGroceryDraft(draftId: string): Promise<GroceryDraft> {
+  type Intent = { data?: { attributes?: { status?: string }; relationships?: { list?: { data?: { id: string | number } | null } } } };
+  const path = draftPath(draftId);
+  let intent = await getClient().get<Intent>(path);
+  for (let i = 1; i < groceryDraftPolicy.checks && intent.data?.attributes?.status === "processing"; i++) {
+    await new Promise((resolve) => setTimeout(resolve, groceryDraftPolicy.delayMs));
+    intent = await getClient().get<Intent>(path);
+  }
+  const status = intent.data?.attributes?.status ?? null;
+  const listId = intent.data?.relationships?.list?.data?.id;
+  const items = status === "processing" ? [] : ((await getClient().get<{ data?: ListItemResource[] }>(`${path}/created_list_items`)).data ?? []);
+  return { id: draftId, status, listId: listId === undefined || listId === null ? null : String(listId), items };
+}
+
+/** The drafted items not on the list yet. */
+export const waitingItems = (draft: GroceryDraft): ListItemResource[] => draft.items.filter((i) => i.attributes.draft === true);
+
+/** Put drafted items on the list. Skylight refuses the whole request when one of them is on it already. */
+export async function approveGroceryDraft(draftId: string, itemIds: string[]): Promise<ListItemResource[]> {
+  if (itemIds.length === 0) throw new Error("No items to add.");
+  return (await getClient().post<{ data?: ListItemResource[] }>(`${draftPath(draftId)}/created_list_items/bulk_approve`, { ids: itemIds })).data ?? [];
 }
 
 export interface GetMealSittingsOptions {

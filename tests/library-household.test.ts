@@ -5,11 +5,13 @@
  * are in library-importer.test.ts.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { groceryDraftPolicy } from "../src/api/endpoints/meals.js";
 import { readBackPolicy } from "../src/api/endpoints/source-calendars.js";
 import { createSkylight, type Skylight } from "../src/lib.js";
 import { addDays } from "../src/utils/schedule.js";
 
 readBackPolicy.delayMs = 0;
+groceryDraftPolicy.delayMs = 0;
 
 type Rec = { id: string; type: string; attributes: Record<string, any>; relationships?: Record<string, any> };
 type Call = { method: string; path: string; query: string; body: any };
@@ -26,6 +28,8 @@ let failReads: string | null;
 let storedEnd: string | null;
 /** Set to make Skylight show a new list that was asked to be hidden. */
 let showsHidden: boolean;
+/** The one grocery draft: how many reads still say "processing", and its items (never in a list read until approved). */
+let draft: { reads: number; items: Rec[]; list: string | null };
 /** Set to make Skylight file a new recipe under another category than the one sent. */
 let filedUnder: string | null;
 let sky: Skylight;
@@ -124,6 +128,17 @@ function apply(method: string, path: string, query: URLSearchParams, body: any):
     db.chores = db.chores.filter((c) => (scope === null || scope === "one" ? c.id !== target : c.id.split("-")[0] !== series || (scope === "future" && c.attributes.start < day)));
     return {};
   }
+  if (method === "POST" && path === "/meals/recipes/8/add_to_grocery_list") {
+    if (body.draft !== true) throw new Error("the app asks for a draft");
+    draft.items = db.recipes[0]!.attributes.description.split("\n").map((label: string) => ({ id: id(), type: "list_item", attributes: { label, status: "pending", section: "Dairy", draft: true } }));
+    return { data: db.recipes[0], meta: { auto_creation_intent_id: 77 } };
+  }
+  if (method === "POST" && path === "/auto_creation_intents/77/created_list_items/bulk_approve") {
+    const wanted = draft.items.filter((i) => body.ids.includes(i.id));
+    for (const i of wanted) i.attributes.draft = false;
+    db.listItems["5"]!.push(...wanted);
+    return { data: wanted };
+  }
   if (method === "POST" && path === "/meals/recipes") {
     db.recipes.push(recipe(id(), { ...body, ...(filedUnder ? { meal_category_id: filedUnder } : {}) }));
     return { data: db.recipes.at(-1) };
@@ -211,6 +226,8 @@ function read(path: string, q: URLSearchParams): unknown {
   if (path === "/reward_points") return [{ category_id: 11, current_point_balance: stars["11"], lifetime_points_earned: 40 }, { category_id: 13, current_point_balance: 0, lifetime_points_earned: 0 }];
   if (path === "/task_box/items") return { data: db.items };
   if (path === "/nudges") return { data: db.nudges.filter((n) => Date.parse(n.attributes.deliver_at) >= Date.parse(q.get("after")!) && Date.parse(n.attributes.deliver_at) <= Date.parse(q.get("before")!)) };
+  if (path === "/auto_creation_intents/77") return { data: { id: "77", attributes: { status: draft.reads-- > 0 ? "processing" : "ready_for_draft_review" }, relationships: { list: { data: draft.list && { id: draft.list, type: "list" } } } } };
+  if (path === "/auto_creation_intents/77/created_list_items") return { data: draft.items };
   if (path === "/meals/recipes") return { data: db.recipes };
   if (path === "/meals/recipes/8") return { data: db.recipes.find((r) => r.id === "8") };
   if (path === "/meals/categories") return { data: [["3", "Dinner"], ["4", "Lunch"]].map(([id, label]) => ({ id, type: "meal_category", attributes: { label } })) };
@@ -226,6 +243,7 @@ beforeEach(() => {
   storedEnd = null;
   showsHidden = false;
   filedUnder = null;
+  draft = { reads: 2, items: [], list: "5" };
   const profile = (id: string, label: string, linked = true): Rec => ({ id, type: "category", attributes: { label, color: "#fff", linked_to_profile: linked } });
   db = {
     lists: [{ id: "5", type: "list", attributes: { label: "Groceries", color: "#2178af", kind: "shopping", hide_on_device: true, draft: false, default_grocery_list: true } }],
@@ -995,5 +1013,73 @@ describe("library recipes", () => {
       expect((await fail(() => sky.meals.deleteRecipe({ id, version }))).code).toBe("bad_input");
     }
     expect(writes()).toEqual([]);
+  });
+});
+
+describe("library recipe groceries", () => {
+  const preview = async () => {
+    db.recipes[0]!.attributes.description = "milk\nbread";
+    const { id, version } = (await sky.meals.recipes())[0]!;
+    return sky.meals.previewRecipeGroceries({ id, version });
+  };
+
+  it("the preview waits for Skylight, names the items and what is on the list already, and puts nothing on it", async () => {
+    const p = await preview();
+    expect(p).toMatchObject({ action: "create", draftId: "77", list: { id: "5", label: "Groceries" } });
+    expect(p.items).toEqual([
+      { id: "900", label: "milk", section: "Dairy", onList: true },
+      { id: "901", label: "bread", section: "Dairy", onList: false },
+    ]);
+    expect(writes().map((w) => [w.path, w.body])).toEqual([["/meals/recipes/8/add_to_grocery_list", { draft: true }]]);
+    expect(await sky.lists.items("5")).toHaveLength(1);
+  });
+
+  it("an item already checked off does not count as on the list", async () => {
+    db.listItems["5"]![0]!.attributes.status = "completed";
+    expect((await preview()).items[0]).toMatchObject({ label: "milk", onList: false });
+  });
+
+  it("the commit adds only the chosen items, and the rest can still be added later", async () => {
+    const p = await preview();
+    const added = await sky.meals.addRecipeGroceries({ draftId: p.draftId, version: p.version, itemIds: ["901"] });
+    expect(added).toEqual([expect.objectContaining({ id: "901", label: "bread", section: "Dairy" })]);
+    expect(writes().at(-1)).toMatchObject({ path: "/auto_creation_intents/77/created_list_items/bulk_approve", body: { ids: ["901"] } });
+    expect((await sky.lists.items("5")).map((i) => i.label)).toEqual(["Milk", "bread"]);
+    // The draft changed, so the old preview no longer holds.
+    expect((await fail(() => sky.meals.addRecipeGroceries({ draftId: p.draftId, version: p.version, itemIds: ["901"] }))).code).toBe("stale");
+    expect(writes()).toHaveLength(2);
+  });
+
+  it("refuses bad input, items not in the draft and an unusable draft before adding anything", async () => {
+    const p = await preview();
+    const ok = { draftId: p.draftId, version: p.version, itemIds: ["901"] };
+    for (const bad of [{ itemIds: [] }, { itemIds: ["901", "51"] }, { itemIds: ["../9"] }, { draftId: "77/../../lists/5" }, { url: "https://evil.example" }]) expect((await fail(() => sky.meals.addRecipeGroceries({ ...ok, ...bad } as any))).code).toBe("bad_input");
+    draft.list = null;
+    expect((await fail(() => sky.meals.addRecipeGroceries(ok))).code).toBe("unsupported");
+    draft.reads = 1000;
+    expect((await fail(() => sky.meals.addRecipeGroceries(ok))).code).toBe("draft_not_ready");
+    expect(writes()).toHaveLength(1);
+    db.recipes[0]!.attributes.description = " ";
+    const { id, version } = (await sky.meals.recipes())[0]!;
+    expect((await fail(() => sky.meals.previewRecipeGroceries({ id, version }))).code).toBe("bad_input");
+    expect((await fail(() => sky.meals.previewRecipeGroceries({ id, version: "0" }))).code).toBe("stale");
+    expect(writes()).toHaveLength(1);
+  });
+
+  it("a lost answer resolves when the items are there; not stored and refused are told apart", async () => {
+    const p = await preview();
+    const add = (itemIds: string[]) => sky.meals.addRecipeGroceries({ draftId: p.draftId, version: p.version, itemIds });
+    mode = 422;
+    expect(await fail(() => add(["901"]))).toMatchObject({ code: "skylight_refused", status: 422 });
+    mode = "dropped";
+    expect((await fail(() => add(["901"]))).code).toBe("outcome_unknown");
+    mode = "lost";
+    expect(await add(["900", "901"])).toHaveLength(2);
+  });
+
+  it("accepted but not on the list is not_confirmed", async () => {
+    const p = await preview();
+    mode = "ignored";
+    expect(await fail(() => sky.meals.addRecipeGroceries({ draftId: p.draftId, version: p.version, itemIds: ["901"] }))).toMatchObject({ code: "not_confirmed", eventId: "901" });
   });
 });

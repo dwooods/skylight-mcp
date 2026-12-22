@@ -5,29 +5,40 @@
  *
  * Requests are the web app's own (captured 2026-12-22). Deleting sends its "This recipe" choice, which leaves
  * planned meals alone; "This recipe and planned meals" is left out until its request is captured.
+ *
+ * Groceries are the one preview that is not a pure read. Skylight itself picks the items out of the recipe's
+ * text, so the preview asks it to, and they wait in Skylight as drafts that no list shows until the commit.
  */
 
 import {
+  approveGroceryDraft,
   createRecipe,
   deleteRecipe,
   getMealCategories,
   getRecipe,
   getRecipes,
   mealCategoryName,
+  readGroceryDraft,
+  startGroceryDraft,
   updateRecipe,
+  waitingItems,
   type MealRecipeResource,
 } from "./api/endpoints/meals.js";
+import { getListWithItems } from "./api/endpoints/lists.js";
+import { readBackUntil } from "./api/endpoints/source-calendars.js";
 import {
   commitChange,
   commitCreate,
+  toListItem,
   type ChangePlan,
   type CreatePlan,
   type HouseholdChangePreview,
   type HouseholdCreatePreview,
   type ItemRef,
+  type ListItemDto,
 } from "./lib-household.js";
-import { checkCategory, noUnknown, obj, sameText, text, textFindings, title } from "./lib-meal-writes.js";
-import { asRead, fnv, writeError } from "./lib-writes.js";
+import { checkCategory, ids, noUnknown, obj, sameText, text, textFindings, title } from "./lib-meal-writes.js";
+import { afterWrite, asRead, fnv, mapWriteFailure, settleUnknown, writeError } from "./lib-writes.js";
 
 export interface RecipeDto {
   id: string;
@@ -71,6 +82,24 @@ export interface RecipeUpdatePreview extends HouseholdChangePreview<RecipeDetail
   warnings: string[];
 }
 
+export interface RecipeGroceriesPreview {
+  action: "create";
+  /** Pass `draftId` and `version` to `addRecipeGroceries`, with the ids of the items to add. */
+  draftId: string;
+  version: string;
+  list: { id: string; label: string };
+  /** What Skylight picked out of the recipe's text. `onList`: an open item of that name is on the list already, and adding makes a second one. */
+  items: Array<{ id: string; label: string; section: string | null; onList: boolean }>;
+  effect: string;
+}
+
+export interface RecipeGroceriesInput {
+  draftId: string;
+  version: string;
+  /** At least one id from the preview's `items`. The rest stay out of sight. */
+  itemIds: string[];
+}
+
 export interface RecipesApi {
   recipes(): Promise<RecipeDto[]>;
   /** One recipe with its text. */
@@ -85,6 +114,13 @@ export interface RecipesApi {
   previewDeleteRecipe(input: ItemRef): Promise<HouseholdChangePreview<RecipeDetailDto>>;
   /** Delete a recipe, as the app's "This recipe" choice does: planned meals are not asked to go with it. */
   deleteRecipe(input: ItemRef): Promise<{ deleted: true; id: string }>;
+  /**
+   * Have Skylight pick the grocery items out of a recipe's text, to choose from. Takes a second or more, up to
+   * about 20 (`draft_not_ready`). Unlike other previews it leaves something behind in Skylight: a draft no list shows.
+   */
+  previewRecipeGroceries(input: ItemRef): Promise<RecipeGroceriesPreview>;
+  /** Put the chosen items on the grocery list and read it back. Resolves with them as stored. */
+  addRecipeGroceries(input: RecipeGroceriesInput): Promise<ListItemDto[]>;
 }
 
 const RECIPES = "meals.recipes()";
@@ -193,6 +229,77 @@ async function planDelete(input: unknown): Promise<ChangePlan<MealRecipeResource
   };
 }
 
+// ---------------------------------------------------------------------------
+// Groceries
+
+const GROCERIES = "lists.items()";
+
+/** A draft as it is now, with the list it goes to. */
+async function readGroceries(draftId: string): Promise<{ preview: RecipeGroceriesPreview; waiting: Set<string> }> {
+  const draft = await readGroceryDraft(draftId);
+  if (draft.status === "processing") throw writeError("draft_not_ready", "Skylight is still reading the recipe. Nothing is on the grocery list. Ask for the preview again in a minute.");
+  if (draft.listId === null || !ID.test(draft.listId)) throw writeError("unsupported", "Skylight did not say which list the items go to. Nothing is on the grocery list.");
+  const { list, items } = await getListWithItems(draft.listId);
+  const open = new Set(items.filter((i) => i.attributes.status !== "completed").map((i) => i.attributes.label.trim().toLowerCase()));
+  const waiting = waitingItems(draft);
+  if (waiting.length === 0) throw writeError("not_found", "No drafted item is waiting: Skylight found none in the recipe, or they were all added.");
+  const parts = JSON.stringify([draftId, draft.listId, waiting.map((i) => [String(i.id), i.attributes.label, i.attributes.section ?? null]).sort()]);
+  const label = list.attributes.label;
+  return {
+    waiting: new Set(waiting.map((i) => String(i.id))),
+    preview: {
+      action: "create",
+      draftId,
+      version: fnv(parts, 0x811c9dc5) + fnv(parts, 0x9747b28c),
+      list: { id: draft.listId, label },
+      items: waiting.map((i) => ({ id: String(i.id), label: i.attributes.label, section: str(i.attributes.section), onList: open.has(i.attributes.label.trim().toLowerCase()) })),
+      effect: `Adds the chosen items to the list "${label}". They show on the family's displays.`,
+    },
+  };
+}
+
+async function previewGroceries(input: unknown): Promise<RecipeGroceriesPreview> {
+  const raw = obj(input, "meals.previewRecipeGroceries");
+  noUnknown(raw, new Set(["id", "version"]));
+  const { dto } = await find(raw);
+  if (!dto.description?.trim()) throw writeError("bad_input", "The recipe has no text to take ingredients from.");
+  let draftId: string;
+  try {
+    draftId = await startGroceryDraft(dto.id);
+  } catch (error) {
+    throw mapWriteFailure(error, GROCERIES);
+  }
+  return (await readGroceries(draftId)).preview;
+}
+
+async function commitGroceries(input: unknown): Promise<ListItemDto[]> {
+  const plan = await asRead(async () => {
+    const raw = obj(input, "meals.addRecipeGroceries");
+    noUnknown(raw, new Set(["draftId", "version", "itemIds"]));
+    if (typeof raw.draftId !== "string" || !ID.test(raw.draftId)) throw writeError("bad_input", "draftId must be the one previewRecipeGroceries() returned.");
+    const chosen = ids(raw.itemIds, "itemIds");
+    if (chosen.length === 0) throw writeError("bad_input", "itemIds needs at least one item id.");
+    const { preview, waiting } = await readGroceries(raw.draftId);
+    if (preview.version !== raw.version) throw writeError("stale", "The drafted items changed since the preview. Ask for the preview again.");
+    if (chosen.some((id) => !waiting.has(id))) throw writeError("bad_input", "itemIds must hold ids from the preview's items.");
+    return { draftId: raw.draftId, chosen, listId: preview.list.id };
+  });
+  const onList = async () => (await getListWithItems(plan.listId)).items.filter((i) => plan.chosen.includes(String(i.id)));
+  const back = () => readBackUntil(onList, (items) => items.length === plan.chosen.length);
+  try {
+    await approveGroceryDraft(plan.draftId, plan.chosen);
+  } catch (error) {
+    const landed = await settleUnknown(mapWriteFailure(error, GROCERIES), GROCERIES, async () => {
+      const read = await back();
+      return read.ok ? read.value : undefined;
+    });
+    return landed.map(toListItem);
+  }
+  const read = await afterWrite(plan.chosen[0]!, GROCERIES, back);
+  if (!read.ok) throw writeError("not_confirmed", `Skylight accepted the items, but the list does not show them all. Read ${GROCERIES} before trying again.`, { eventId: plan.chosen[0]! });
+  return read.value.map(toListItem);
+}
+
 type Run = <T>(fn: () => Promise<T>) => Promise<T>;
 
 export function recipesApi(run: Run, runRead: Run, runCommit: Run): RecipesApi {
@@ -225,5 +332,7 @@ export function recipesApi(run: Run, runRead: Run, runCommit: Run): RecipesApi {
         await commitChange(plan);
         return { deleted: true as const, id: plan.id };
       }),
+    previewRecipeGroceries: (input) => runRead(() => previewGroceries(input)),
+    addRecipeGroceries: (input) => runCommit(() => commitGroceries(input)),
   };
 }
