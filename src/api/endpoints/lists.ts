@@ -6,6 +6,7 @@ import type {
   ListItemResource,
   ListForm,
   ListItemForm,
+  ListKind,
   ListItemResponse,
 } from "../types.js";
 
@@ -49,10 +50,10 @@ export async function findListByName(name: string, exact = false): Promise<ListR
 }
 
 /**
- * Find a list by type (shopping or to_do)
+ * Find a list by type
  */
 export async function findListByType(
-  kind: "shopping" | "to_do",
+  kind: ListKind,
   preferDefault = true
 ): Promise<ListResource | undefined> {
   const lists = await getLists();
@@ -70,12 +71,12 @@ export async function findListByType(
 export const DEFAULT_LIST_COLOR = "#00526d";
 
 /** Create a list: `POST /lists` with the app's whole form, flat. */
-export async function createList(label: string, kind: "shopping" | "to_do", color?: string): Promise<ListResource> {
-  const body: ListForm = { label, color: color ?? DEFAULT_LIST_COLOR, kind, default_grocery_list: false, hide_on_device: false, draft: false };
+export async function createList(label: string, kind: ListKind, color?: string, hidden = false): Promise<ListResource> {
+  const body: ListForm = { label, color: color ?? DEFAULT_LIST_COLOR, kind, default_grocery_list: false, hide_on_device: hidden, draft: false };
   return (await getClient().post<ListResponse>("/api/frames/{frameId}/lists", body)).data;
 }
 
-export type ListChanges = Partial<Pick<ListForm, "label" | "kind" | "color">>;
+export type ListChanges = Partial<Pick<ListForm, "label" | "kind" | "color" | "hide_on_device">>;
 
 /** Update a list. The app sends the whole form back, so what is not being changed comes from `current`. */
 export async function updateList(current: ListResource, changes: ListChanges): Promise<ListResource> {
@@ -121,12 +122,31 @@ export async function moveListItems(listId: string, itemIds: string[], section: 
   });
 }
 
-/**
- * Delete a list item
- */
-export async function deleteListItem(listId: string, itemId: string): Promise<void> {
-  const client = getClient();
-  await client.request(`/api/frames/{frameId}/lists/${listId}/list_items/${itemId}`, {
-    method: "DELETE",
-  });
+/** Delete items. The app sends this for one item and for Clear Completed alike (captured 2026-12-22): a DELETE with a body. */
+export async function deleteListItems(listId: string, itemIds: string[]): Promise<void> {
+  if (itemIds.length === 0) throw new Error("No items to delete.");
+  await getClient().request(`/api/frames/{frameId}/lists/${listId}/list_items/bulk_destroy`, { method: "DELETE", body: { ids: itemIds } });
+}
+
+export interface OrganizeJob {
+  id: string;
+  /** "processing" at first. What it says when finished has not been captured. */
+  status: string | null;
+}
+
+interface OrganizeResponse {
+  data?: { id?: string | number; attributes?: { status?: string } };
+}
+const organizeJob = (r: OrganizeResponse, fallback = ""): OrganizeJob => ({ id: String(r.data?.id ?? fallback), status: r.data?.attributes?.status ?? null });
+
+/** The app's Organize button on a grocery list: Skylight sorts the items into sections in the background. */
+export async function startOrganize(listId: string): Promise<OrganizeJob> {
+  const body = { ext: null, engine: "grocery_list_organizer", list_id: listId, created_via: "app_form", draft_first: false };
+  const job = organizeJob(await getClient().post<OrganizeResponse>("/api/frames/{frameId}/auto_creation_intents", body));
+  if (!job.id) throw new Error("Skylight accepted the request but named no job; check the list before trying again.");
+  return job;
+}
+
+export async function getOrganizeJob(id: string): Promise<OrganizeJob> {
+  return organizeJob(await getClient().get<OrganizeResponse>(`/api/frames/{frameId}/auto_creation_intents/${id}`), id);
 }

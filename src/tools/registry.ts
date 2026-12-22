@@ -61,6 +61,8 @@ export const TOOL_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   update_list_item: "write",
   delete_list: "destructive",
   delete_list_item: "destructive",
+  delete_completed_list_items: "destructive",
+  organize_grocery_list: "write",
   // tasks
   get_task_box: "read",
   create_task: "write",

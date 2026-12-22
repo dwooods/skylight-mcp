@@ -182,7 +182,7 @@ Parameters:
               const pending = items.filter((i) => i.attributes.status !== "completed");
               const shown = pending.slice(0, MAX_LIST_ITEMS_SHOWN).map((i) => i.attributes.label).join(", ");
               const more = pending.length > MAX_LIST_ITEMS_SHOWN ? `, +${pending.length - MAX_LIST_ITEMS_SHOWN} more` : "";
-              out.push(`  ${list.attributes.label} (${list.attributes.kind === "shopping" ? "shopping" : "to-do"}${list.attributes.default_grocery_list ? ", default grocery" : ""}): ${pending.length} pending${pending.length ? `: ${shown}${more}` : ""} [list ID: ${list.id}]`);
+              out.push(`  ${list.attributes.label} (${{ shopping: "shopping", to_do: "to-do", other: "other" }[list.attributes.kind] ?? list.attributes.kind}${list.attributes.default_grocery_list ? ", default grocery" : ""}): ${pending.length} pending${pending.length ? `: ${shown}${more}` : ""} [list ID: ${list.id}]`);
             } catch {
               out.push(`  ${list.attributes.label}: (could not load items)`);
             }

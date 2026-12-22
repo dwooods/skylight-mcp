@@ -22,6 +22,8 @@ let nextId: number;
 let failReads: string | null;
 /** Set to make Skylight store another last day than the one sent. */
 let storedEnd: string | null;
+/** Set to make Skylight show a new list that was asked to be hidden. */
+let showsHidden: boolean;
 let sky: Skylight;
 
 const cat = (id: string) => ({ category: { data: { type: "category", id } } });
@@ -59,19 +61,22 @@ function apply(method: string, path: string, query: URLSearchParams, body: any):
   }
   if (method === "PUT" && path.startsWith("/chores/")) {
     const target = db.chores.find((x) => x.id === path.split("/")[2])!;
-    const { start: _s, ...rest } = body;
+    const { start: _s, category_id, ...rest } = body;
+    const rel = category_id ? { relationships: cat(category_id) } : {};
     if (!target.attributes.recurring) {
-      Object.assign(target.attributes, body);
+      Object.assign(target.attributes, body.start ? { start: body.start } : {}, rest);
+      Object.assign(target, rel);
       return { data: target };
     }
-    // As captured: the old series ends the day before, a new one starts here with the plain new id.
+    // As captured: the old series ends the day before, a new one starts here with the plain new id. An edit on
+    // the first day (a plain id) leaves nothing before it, and the series keeps its id.
     const series = target.id.split("-")[0];
-    const fresh = id();
-    db.chores = db.chores.map((c) => (c.id.split("-")[0] === series && c.attributes.start >= target.attributes.start ? { ...c, id: c === target ? fresh : `${fresh}-${c.attributes.start}`, attributes: { ...c.attributes, ...rest } } : c));
+    const fresh = target.id === series ? series : id();
+    db.chores = db.chores.map((c) => (c.id.split("-")[0] === series && c.attributes.start >= target.attributes.start ? { ...c, id: c === target ? fresh : `${fresh}-${c.attributes.start}`, attributes: { ...c.attributes, ...rest }, ...rel } : c));
     return { data: { id: fresh, type: "chore", attributes: { ...target.attributes, ...rest } } };
   }
   if (method === "POST" && path === "/lists") {
-    const made = { id: id(), type: "list", attributes: { ...body } };
+    const made = { id: id(), type: "list", attributes: { ...body, ...(showsHidden ? { hide_on_device: false } : {}) } };
     db.lists.push(made);
     db.listItems[made.id] = [];
     return { data: made };
@@ -81,8 +86,17 @@ function apply(method: string, path: string, query: URLSearchParams, body: any):
     l.attributes = { ...body };
     return { data: l };
   }
+  if (method === "DELETE" && /^\/lists\/\d+$/.test(path)) {
+    db.lists = db.lists.filter((x) => x.id !== path.split("/")[2]);
+    return {};
+  }
   if (path.includes("/list_items")) {
     const items = db.listItems[path.split("/")[2]!]!;
+    if (method === "DELETE") {
+      if (!path.endsWith("/bulk_destroy")) throw new Error("the app deletes items with bulk_destroy only");
+      db.listItems[path.split("/")[2]!] = items.filter((i) => !body.ids.includes(i.id));
+      return {};
+    }
     if (method === "POST") {
       const made = { id: id(), type: "list_item", attributes: { status: "pending", ...body } };
       items.push(made);
@@ -158,6 +172,7 @@ beforeEach(() => {
   nextId = 900;
   failReads = null;
   storedEnd = null;
+  showsHidden = false;
   const profile = (id: string, label: string, linked = true): Rec => ({ id, type: "category", attributes: { label, color: "#fff", linked_to_profile: linked } });
   db = {
     lists: [{ id: "5", type: "list", attributes: { label: "Groceries", color: "#2178af", kind: "shopping", hide_on_device: true, draft: false, default_grocery_list: true } }],
@@ -520,10 +535,45 @@ describe("repeating chores that are not routines", () => {
 
   it("an update whose answer is lost is recognised by its new series, never by another chore", async () => {
     mode = "lost";
-    expect(await sky.chores.update({ ...(await ref("60")), points: 3 })).toMatchObject({ id: "900", points: 3 });
+    expect(await sky.chores.update({ ...(await ref("60-2037-03-03", next)), points: 3 })).toMatchObject({ id: "900", points: 3 });
+    // On the first day the series keeps its id, so "a new series" is not the only sign of success.
+    expect(await sky.chores.update({ ...(await ref("60")), points: 4 })).toMatchObject({ id: "60", points: 4 });
     db.chores = [chore("60", { summary: "Water", recurring: true }), chore("70", { summary: "Water", recurring: true, reward_points: 3 })];
     mode = "dropped";
     expect((await fail(async () => sky.chores.update({ ...(await ref("60")), points: 3 }))).code).toBe("outcome_unknown");
+  });
+});
+
+describe("chores.update: time and person", () => {
+  it("sends the captured fields and reads them back", async () => {
+    db.chores = [chore("60", { summary: "Water", recurring: true })];
+    const r = await ref("60");
+    expect((await sky.chores.previewUpdate({ ...r, time: "10:00", profileId: "12" })).effect).toMatch(/time to 10:00.*person to Sam/);
+    expect(await sky.chores.update({ ...r, time: "10:00", profileId: "12" })).toMatchObject({ id: "60", time: "10:00", profile: "Sam" });
+    expect(writes()).toMatchObject([{ method: "PUT", path: "/chores/60" }]);
+    expect(writes()[0]!.body).toEqual({ start_time: "10:00", category_id: "12" });
+    // The same values again write nothing.
+    await sky.chores.update({ ...(await ref("60")), time: "10:00", profileId: "12" });
+    expect(writes()).toHaveLength(1);
+  });
+
+  it.each([{ time: "10:00" }, { profileId: "12" }])("accepted but not stored is not_confirmed: %o", async (change) => {
+    const r = await ref("7");
+    mode = "ignored";
+    expect((await fail(() => sky.chores.update({ ...r, ...change }))).code).toBe("not_confirmed");
+  });
+
+  it("refuses a routine, an Up for Grabs chore's person, an unknown person and a bad time", async () => {
+    db.chores.push(chore("9", { up_for_grabs: true }, null));
+    for (const [id, change, code] of [
+      ["8-2037-03-02-0600", { time: "10:00" }, "unsupported"],
+      ["8-2037-03-02-0600", { profileId: "12" }, "unsupported"],
+      ["9", { profileId: "12" }, "unsupported"],
+      ["7", { profileId: "90" }, "unknown_profile"],
+      ["7", { time: "9am" }, "invalid_time"],
+      ["7", { time: null }, "invalid_time"],
+    ] as Array<[string, any, string]>) expect((await fail(async () => sky.chores.update({ ...(await ref(id)), ...change }))).code).toBe(code);
+    expect(writes()).toEqual([]);
   });
 });
 
@@ -551,12 +601,15 @@ describe("chores.update on a one-off, and chores.create's new shapes", () => {
     expect(c).toMatchObject({ upForGrabs: true, profile: null, description: "Front yard", emoji: "🍂", recurring: false });
   });
 
-  it("daily and monthly repeats send the captured rules, ending on the day asked for", async () => {
+  it("daily, weekly and monthly repeats send the captured rules, ending on the day asked for", async () => {
     const [c] = await sky.chores.create({ title: "Water", date: day, profileIds: ["11"], repeat: { every: "day", until: "2037-03-05" } });
     expect(writes()[0]!.body).toMatchObject({ routine: false, recurrence_set: ["RRULE:FREQ=DAILY;INTERVAL=1;UNTIL=20370305T235959Z"], recurring_until: "2037-03-05T23:59:59.999Z" });
     expect(c).toMatchObject({ id: "900", recurring: true, routine: false });
     await sky.chores.create({ title: "Filter", date: day, profileIds: ["11"], repeat: { every: "month" } });
     expect(writes()[1]!.body).toMatchObject({ recurrence_set: ["RRULE:FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=2"], recurring_until: null });
+    // 2037-03-02 is a Monday.
+    await sky.chores.create({ title: "Bins", date: day, profileIds: ["11"], repeat: { every: "week" } });
+    expect(writes()[2]!.body).toMatchObject({ routine: false, recurrence_set: ["RRULE:FREQ=WEEKLY;INTERVAL=1;WKST=SU;BYDAY=MO"], recurring_until: null });
   });
 
   it("a last day stored a day late is not_confirmed, not success", async () => {
@@ -570,7 +623,7 @@ describe("chores.update on a one-off, and chores.create's new shapes", () => {
       [{ ...c }, "bad_input"],
       [{ ...c, profileIds: ["11"], upForGrabs: true }, "bad_input"],
       [{ ...c, upForGrabs: true, repeat: { every: "day" } }, "unsupported"],
-      [{ ...c, profileIds: ["11"], repeat: { every: "week" } }, "invalid_repeat"],
+      [{ ...c, profileIds: ["11"], repeat: { every: "year" } }, "invalid_repeat"],
       [{ ...c, profileIds: ["11"], repeat: { every: "day", until: "2037-03-01" } }, "invalid_repeat"],
       [{ ...c, profileIds: ["11"], description: "a\u0007b" }, "bad_input"],
     ] as Array<[any, string]>) expect((await fail(() => sky.chores.create(input))).code).toBe(code);
@@ -624,12 +677,55 @@ describe("lists", () => {
       [() => sky.lists.updateItem({ ...at, done: true, section: "Fridge" }), "bad_input"],
       [() => sky.lists.updateItem(at), "bad_input"],
       [() => sky.lists.update({ id: l.id, version: l.version }), "bad_input"],
-      [() => sky.lists.create({ label: "x", kind: "other" } as any), "bad_input"],
+      [() => sky.lists.create({ label: "x", kind: "grocery" } as any), "bad_input"],
       [() => sky.lists.create({ label: "x", kind: "to_do", color: "red" }), "bad_input"],
       [() => sky.lists.createItem({ listId: "5/../6", label: "x" }), "bad_input"],
       [() => sky.lists.createItem({ listId: "5", label: "a\nb" }), "bad_input"],
     ] as Array<[() => Promise<unknown>, string]>) expect((await fail(run)).code).toBe(code);
     expect(writes()).toEqual([]);
+  });
+
+  it("hides and shows a list, and makes one of type Other", async () => {
+    let l = await list();
+    expect(l.hidden).toBe(true);
+    l = await sky.lists.update({ id: l.id, version: l.version, hidden: false });
+    expect(l.hidden).toBe(false);
+    expect(writes()[0]!.body).toMatchObject({ hide_on_device: false, label: "Groceries", default_grocery_list: true });
+    expect(await sky.lists.create({ label: "Ideas", kind: "other", hidden: true })).toMatchObject({ kind: "other", hidden: true });
+    expect(writes()[1]!.body).toMatchObject({ kind: "other", hide_on_device: true });
+    // Hidden by someone else since the read: the old copy is stale.
+    db.lists[0]!.attributes.hide_on_device = true;
+    expect((await fail(() => sky.lists.update({ id: l.id, version: l.version, label: "Food" }))).code).toBe("stale");
+    showsHidden = true;
+    expect((await fail(() => sky.lists.create({ label: "Gifts", kind: "other", hidden: true }))).code).toBe("not_confirmed");
+  });
+
+  it("deletes items together in the app's one request, all or nothing", async () => {
+    db.listItems["5"]!.push({ id: "52", type: "list_item", attributes: { label: "Eggs", status: "completed", section: null } }, { id: "53", type: "list_item", attributes: { label: "Tea", status: "completed", section: null } });
+    const refs = (await sky.lists.items("5")).filter((i) => i.done).map(({ id, version }) => ({ id, version }));
+    expect(await sky.lists.previewDeleteItems({ listId: "5", items: refs })).toMatchObject({ action: "delete", items: [{ label: "Eggs" }, { label: "Tea" }], effect: expect.stringMatching(/"Eggs", "Tea".*Groceries/) });
+    for (const [items, code] of [
+      [[refs[0], { ...refs[1], version: "0" }], "stale"],
+      [[refs[0], { id: "404", version: "x" }], "not_found"],
+      [[refs[0], refs[0]], "bad_input"],
+      [[], "bad_input"],
+      [[{ id: "5/../6", version: "x" }], "bad_input"],
+    ] as Array<[any, string]>) expect((await fail(() => sky.lists.deleteItems({ listId: "5", items }))).code).toBe(code);
+    expect(writes()).toEqual([]);
+    expect(await sky.lists.deleteItems({ listId: "5", items: refs })).toEqual({ deleted: true, ids: ["52", "53"] });
+    expect(writes()).toMatchObject([{ method: "DELETE", path: "/lists/5/list_items/bulk_destroy", body: { ids: ["52", "53"] } }]);
+    expect((await sky.lists.items("5")).map((i) => i.id)).toEqual(["51"]);
+  });
+
+  it("deletes a list after saying how much goes with it; a changed list is stale", async () => {
+    const l = await list();
+    const r = { id: l.id, version: l.version };
+    expect((await sky.lists.previewDelete(r)).effect).toMatch(/default grocery list "Groceries".*1 item\)/);
+    expect((await fail(() => sky.lists.delete({ ...r, version: "0" }))).code).toBe("stale");
+    expect(writes()).toEqual([]);
+    expect(await sky.lists.delete(r)).toEqual({ deleted: true, id: "5" });
+    expect(writes()).toMatchObject([{ method: "DELETE", path: "/lists/5" }]);
+    expect((await fail(() => sky.lists.delete(r))).code).toBe("not_found");
   });
 
   it("accepted but not stored is not_confirmed", async () => {
@@ -638,6 +734,10 @@ describe("lists", () => {
     mode = "ignored";
     expect((await fail(() => sky.lists.update({ id: l.id, version: l.version, label: "Food" }))).code).toBe("not_confirmed");
     expect((await fail(() => sky.lists.updateItem({ listId: "5", id: i.id, version: i.version, done: true }))).code).toBe("not_confirmed");
+    expect((await fail(() => sky.lists.update({ id: l.id, version: l.version, hidden: false }))).code).toBe("not_confirmed");
+    expect((await fail(() => sky.lists.create({ label: "Food", kind: "other", hidden: true }))).code).toBe("not_confirmed");
+    expect((await fail(() => sky.lists.deleteItems({ listId: "5", items: [{ id: i.id, version: i.version }] }))).code).toBe("not_confirmed");
+    expect((await fail(() => sky.lists.delete({ id: l.id, version: l.version }))).code).toBe("not_confirmed");
   });
 });
 

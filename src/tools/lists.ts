@@ -12,9 +12,24 @@ import {
   createListItem,
   updateListItem,
   moveListItems,
-  deleteListItem,
+  deleteListItems,
+  type ListChanges,
+  startOrganize,
+  getOrganizeJob,
 } from "../api/endpoints/lists.js";
+import type { ListItemResource, ListKind } from "../api/types.js";
 import { formatErrorForMcp } from "../utils/errors.js";
+
+const KIND_NAME: Record<ListKind, string> = { shopping: "shopping", to_do: "to-do", other: "other" };
+const reply = (text: string) => ({ content: [{ type: "text" as const, text }] });
+const fail = (text: string) => ({ ...reply(text), isError: true as const });
+const ORGANIZE_CHECKS = 10;
+const ORGANIZE_WAIT_MS = 1500;
+const plural = (n: number) => `${n} item${n === 1 ? "" : "s"}`;
+/** Names what is on a list without printing hundreds of lines. */
+const naming = (items: ListItemResource[]) => items.slice(0, 20).map((i) => `"${i.attributes.label}"`).join(", ") + (items.length > 20 ? ` and ${items.length - 20} more` : "");
+/** Every item's section, to tell whether organizing changed anything. */
+const sectionsOf = (items: ListItemResource[]) => JSON.stringify(items.map((i) => [String(i.id), i.attributes.section ?? null]).sort());
 
 /**
  * Result of resolving a list ID from listId or listName
@@ -63,7 +78,7 @@ export function registerListTools(server: McpServer): void {
     `Get all lists from Skylight (grocery lists, to-do lists, etc.).
 
 Use this to see what lists are available before adding items.
-Returns list names, types (shopping/to_do), and item counts.`,
+Returns list names, types (shopping/to_do/other), item counts, and whether a list is hidden on the display.`,
     {},
     async () => {
       try {
@@ -86,13 +101,14 @@ Returns list names, types (shopping/to_do), and item counts.`,
             const itemCount = list.relationships?.list_items?.data?.length ?? 0;
             const parts = [
               `- ${attrs.label}`,
-              `  Type: ${attrs.kind === "shopping" ? "Shopping list" : "To-do list"}`,
+              `  Type: ${attrs.kind === "shopping" ? "Shopping list" : attrs.kind === "to_do" ? "To-do list" : "Other"}`,
               `  Items: ${itemCount}`,
             ];
 
             if (attrs.default_grocery_list) {
               parts.push(`  (Default grocery list)`);
             }
+            if (attrs.hide_on_device) parts.push("  (Hidden on the display)");
 
             return parts.join("\n");
           })
@@ -137,7 +153,7 @@ Returns items organized by section with their completion status.`,
         .optional()
         .describe("List name to query (e.g., 'Grocery List'). If omitted, shows the default grocery list."),
       listType: z
-        .enum(["shopping", "to_do"])
+        .enum(["shopping", "to_do", "other"])
         .optional()
         .describe("Type of list to query. Alternative to listName."),
       includeCompleted: z
@@ -170,7 +186,7 @@ Returns items organized by section with their completion status.`,
               content: [
                 {
                   type: "text" as const,
-                  text: `No ${listType === "shopping" ? "shopping" : "to-do"} list found.`,
+                  text: `No ${KIND_NAME[listType]} list found.`,
                 },
               ],
               isError: true,
@@ -281,23 +297,25 @@ Use this when:
 
 Parameters:
 - label (required): Name of the list (e.g., "Vacation Packing", "Weekly Groceries")
-- kind (required): "shopping" for grocery/shopping lists, "to_do" for task lists
+- kind (required): "shopping" for grocery/shopping lists, "to_do" for task lists, "other" for anything else
 - color: Optional color for the list
+- hidden: true keeps the list off the Skylight display; it still shows in the app
 
 Returns: The created list details.`,
     {
       label: z.string().describe("Name of the list (e.g., 'Vacation Packing')"),
-      kind: z.enum(["shopping", "to_do"]).describe("Type of list: 'shopping' or 'to_do'"),
+      kind: z.enum(["shopping", "to_do", "other"]).describe("Type of list: 'shopping', 'to_do' or 'other'"),
       color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().describe("Optional color, as #rrggbb"),
+      hidden: z.boolean().optional().default(false).describe("true to keep the list off the Skylight display"),
     },
-    async ({ label, kind, color }) => {
+    async ({ label, kind, color, hidden }) => {
       try {
-        const list = await createList(label, kind, color);
+        const list = await createList(label, kind, color, hidden);
         return {
           content: [
             {
               type: "text" as const,
-              text: `Created ${kind === "shopping" ? "shopping" : "to-do"} list "${list.attributes.label}" (ID: ${list.id})`,
+              text: `Created ${KIND_NAME[kind]} list "${list.attributes.label}" (ID: ${list.id})${hidden ? ", hidden on the display" : ""}`,
             },
           ],
         };
@@ -318,23 +336,26 @@ Returns: The created list details.`,
 Use this when:
 - Renaming a list
 - Changing a list's type or color
+- Hiding a list on the Skylight display, or showing it again
 
 Parameters:
 - listId: ID of the list to update (use get_lists to find IDs)
 - listName: Name of the list to update (alternative to listId)
 - label: New name for the list
-- kind: New type ("shopping" or "to_do")
+- kind: New type ("shopping", "to_do" or "other")
 - color: New color for the list
+- hidden: true hides it on the display, false shows it
 
 Returns: The updated list details.`,
     {
       listId: z.string().optional().describe("ID of the list to update"),
       listName: z.string().optional().describe("Name of the list to update (alternative to listId; the exact name)"),
       label: z.string().optional().describe("New name for the list"),
-      kind: z.enum(["shopping", "to_do"]).optional().describe("New type for the list"),
+      kind: z.enum(["shopping", "to_do", "other"]).optional().describe("New type for the list"),
       color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().describe("New color, as #rrggbb"),
+      hidden: z.boolean().optional().describe("true hides the list on the Skylight display, false shows it"),
     },
-    async ({ listId, listName, label, kind, color }) => {
+    async ({ listId, listName, label, kind, color, hidden }) => {
       try {
         const resolved = await resolveListId(listId, listName, false, true);
         if (!resolved.success) {
@@ -344,13 +365,14 @@ Returns: The updated list details.`,
           };
         }
 
-        const updates: { label?: string; kind?: "shopping" | "to_do"; color?: string } = {};
+        const updates: ListChanges = {};
         if (label !== undefined) updates.label = label;
         if (kind !== undefined) updates.kind = kind;
         if (color !== undefined) updates.color = color;
+        if (hidden !== undefined) updates.hide_on_device = hidden;
 
         if (Object.keys(updates).length === 0) {
-          return { content: [{ type: "text" as const, text: "Nothing to change: give a label, kind or color." }], isError: true };
+          return { content: [{ type: "text" as const, text: "Nothing to change: give a label, kind, color or hidden." }], isError: true };
         }
 
         // Skylight takes the whole form, so start from the list as it is now.
@@ -360,7 +382,7 @@ Returns: The updated list details.`,
           content: [
             {
               type: "text" as const,
-              text: `Updated list: "${updated.attributes.label}"`,
+              text: `Updated list: "${updated.attributes.label}"${hidden === undefined ? "" : updated.attributes.hide_on_device ? " (hidden on the display)" : " (shown on the display)"}`,
             },
           ],
         };
@@ -403,21 +425,14 @@ Note: This permanently deletes the list and all its items.`,
           };
         }
 
+        const { list, items } = await getListWithItems(resolved.id);
+        const what = `the list "${list.attributes.label}" (ID: ${resolved.id})${list.attributes.default_grocery_list ? ", the default grocery list," : ""} and its ${plural(items.length)}`;
         if (!confirm) {
-          return {
-            content: [{ type: "text" as const, text: `Preview only, nothing deleted. Would permanently delete list ${resolved.id} and all its items. Call again with confirm: true after the user says yes.` }],
-          };
+          return reply(`Preview only, nothing deleted. Would permanently delete ${what}${items.length ? `: ${naming(items)}` : ""}. Call again with confirm: true after the user says yes.`);
         }
 
         await deleteList(resolved.id);
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: `Deleted list "${resolved.name}"`,
-            },
-          ],
-        };
+        return reply(`Deleted ${what}.`);
       } catch (error) {
         return {
           content: [{ type: "text" as const, text: formatErrorForMcp(error) }],
@@ -573,25 +588,95 @@ Note: This permanently removes the item. Use update_list_item with status="compl
     },
     async ({ itemId, listId, confirm }) => {
       try {
-        if (!confirm) {
-          return {
-            content: [{ type: "text" as const, text: `Preview only, nothing deleted. Would permanently delete item ${itemId} from list ${listId}. Call again with confirm: true after the user says yes.` }],
-          };
-        }
-        await deleteListItem(listId, itemId);
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: `Deleted item from list`,
-            },
-          ],
-        };
+        const { list, items } = await getListWithItems(listId);
+        const item = items.find((i) => String(i.id) === itemId);
+        if (!item) return fail(`Item ${itemId} is not on list ${listId}. Use get_list_items for the ids. Nothing was changed.`);
+        const what = `"${item.attributes.label}" from the list "${list.attributes.label}"`;
+        if (!confirm) return reply(`Preview only, nothing deleted. Would permanently delete ${what}. Call again with confirm: true after the user says yes.`);
+        await deleteListItems(listId, [itemId]);
+        return reply(`Deleted ${what}.`);
       } catch (error) {
-        return {
-          content: [{ type: "text" as const, text: formatErrorForMcp(error) }],
-          isError: true,
-        };
+        return fail(formatErrorForMcp(error));
+      }
+    }
+  );
+
+  // delete_completed_list_items tool
+  server.tool(
+    "delete_completed_list_items",
+    `Delete every checked-off item from a list, like Clear Completed in the Skylight app. Items not checked off stay.
+
+Without confirm: true nothing is deleted and the items that would go are named. Show them to the user and get an explicit yes first, then pass their ids back in itemIds: an item checked off after the preview is never deleted.`,
+    {
+      listId: z.string().optional().describe("ID of the list"),
+      listName: z.string().optional().describe("Name of the list (alternative to listId; the exact name)"),
+      itemIds: z.array(z.string()).optional().describe("The item ids the preview named. Required with confirm: true."),
+      confirm: z.boolean().optional().default(false).describe("Must be true to delete; otherwise only a preview is returned"),
+    },
+    async ({ listId, listName, itemIds, confirm }) => {
+      try {
+        const resolved = await resolveListId(listId, listName, false, true);
+        if (!resolved.success) return fail(resolved.error);
+        const { list, items } = await getListWithItems(resolved.id);
+        const done = items.filter((i) => i.attributes.status === "completed");
+        const from = `the list "${list.attributes.label}"`;
+        if (!confirm) {
+          if (done.length === 0) return reply(`Nothing is checked off on ${from}. Nothing was changed.`);
+          return reply(`Preview only, nothing deleted. Would permanently delete ${plural(done.length)} from ${from}: ${done.map((i) => `"${i.attributes.label}" (ID: ${i.id})`).join(", ")}. After the user says yes, call again with confirm: true and itemIds: ${JSON.stringify(done.map((i) => String(i.id)))}.`);
+        }
+        if (!itemIds?.length) return fail("confirm needs the itemIds the preview named. Nothing was changed.");
+        const chosen = done.filter((i) => itemIds.includes(String(i.id)));
+        if (chosen.length !== new Set(itemIds).size) return fail(`Some of those items are no longer checked off on ${from}. Run the preview again. Nothing was changed.`);
+        await deleteListItems(resolved.id, chosen.map((i) => String(i.id)));
+        return reply(`Deleted ${plural(chosen.length)} from ${from}: ${naming(chosen)}.`);
+      } catch (error) {
+        return fail(formatErrorForMcp(error));
+      }
+    }
+  );
+
+  // organize_grocery_list tool
+  server.tool(
+    "organize_grocery_list",
+    `Sort a grocery list into sections (Produce, Dairy and so on), like the Organize button in the Skylight app. Skylight does the sorting itself and may move items that are already in a section.
+
+Shopping lists only. Without confirm: true nothing changes. It shows on the family's display and there is no undo, so get an explicit yes first.`,
+    {
+      listId: z.string().optional().describe("ID of the list. Left out with listName: the default grocery list."),
+      listName: z.string().optional().describe("Name of the list (alternative to listId; the exact name)"),
+      confirm: z.boolean().optional().default(false).describe("Must be true to organize; otherwise only a preview is returned"),
+    },
+    async ({ listId, listName, confirm }) => {
+      try {
+        const resolved = await resolveListId(listId, listName, true, true);
+        if (!resolved.success) return fail(resolved.error);
+        const { list, items } = await getListWithItems(resolved.id);
+        const what = `the list "${list.attributes.label}"`;
+        if (list.attributes.kind !== "shopping") return fail(`Skylight organizes shopping lists only, and ${what} is not one. Nothing was changed.`);
+        if (items.length === 0) return reply(`There is nothing on ${what} to organize. Nothing was changed.`);
+        if (!confirm) return reply(`Preview only, nothing changed. Would have Skylight sort the ${plural(items.length)} on ${what} into sections. There is no undo. Call again with confirm: true after the user says yes.`);
+
+        const job = await startOrganize(resolved.id);
+        // The sort is started: from here on a failure must not read as "nothing happened".
+        try {
+          let status = job.status;
+          for (let i = 0; i < ORGANIZE_CHECKS && status === "processing"; i++) {
+            await new Promise((r) => setTimeout(r, ORGANIZE_WAIT_MS));
+            status = (await getOrganizeJob(job.id)).status;
+          }
+          if (status === "processing") return reply(`Skylight is still sorting ${what}. Check get_list_items in a minute; do not start it again.`);
+          const after = (await getListWithItems(resolved.id)).items;
+          const sections = [...new Set(after.map((i) => i.attributes.section).filter(Boolean))];
+          return reply(
+            sectionsOf(after) === sectionsOf(items)
+              ? `Skylight finished (status: ${status ?? "unknown"}), but no item on ${what} changed section. Check it in the app.`
+              : `Organized ${what}. Sections: ${sections.join(", ") || "none"}.`
+          );
+        } catch {
+          return reply(`Skylight started sorting ${what}, but its progress could not be read. Check get_list_items in a minute; do not start it again.`);
+        }
+      } catch (error) {
+        return fail(formatErrorForMcp(error));
       }
     }
   );

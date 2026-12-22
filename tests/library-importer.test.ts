@@ -134,7 +134,7 @@ describe("library entry, from the importer's side (packed package)", () => {
       taskBox: ["create", "delete", "list", "previewCreate", "previewDelete"],
       messages: ["create", "delete", "list", "previewCreate", "previewDelete", "previewUpdate", "update"],
       meals: ["categories", "create", "delete", "previewCreate", "previewDelete", "previewUpdate", "recipe", "recipes", "sittings", "update"],
-      lists: ["create", "createItem", "items", "list", "previewCreate", "previewCreateItem", "previewUpdate", "previewUpdateItem", "update", "updateItem"],
+      lists: ["create", "createItem", "delete", "deleteItems", "items", "list", "previewCreate", "previewCreateItem", "previewDelete", "previewDeleteItems", "previewUpdate", "previewUpdateItem", "update", "updateItem"],
     });
   });
 

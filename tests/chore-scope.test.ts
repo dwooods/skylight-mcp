@@ -28,7 +28,7 @@ interface Seen { url: string; method: string; body: unknown }
 
 const record = (id: string, over: Record<string, unknown> = {}) => ({ id, type: "chore", attributes: { summary: "Brush teeth", status: "pending", start: "2026-11-03", start_time: null, recurring: true, routine: false, reward_points: 1, ...over } });
 /** The four shapes an id can have. A repeating chore's first day has a plain id (seen live 2026-12-22): only `recurring` tells it from a one-off. */
-const CHORES = [record("100-2026-11-03-0600", { routine: true }), record("200"), record("300-2026-11-03"), record("555", { recurring: false })];
+const CHORES = [record("100-2026-11-03-0600", { routine: true }), record("200"), record("300-2026-11-03"), record("555", { recurring: false }), record("556", { recurring: false, up_for_grabs: true })];
 
 function stub(chores: unknown[] = CHORES): Seen[] {
   const seen: Seen[] = [];
@@ -42,7 +42,7 @@ function stub(chores: unknown[] = CHORES): Seen[] {
       if (method === "GET" && u.includes("/chores")) return new Response(JSON.stringify({ data: chores }), { status: 200 });
       if (method === "PUT") {
         return new Response(
-          JSON.stringify({ data: { id: "200", type: "chore", attributes: { summary: "Renamed", recurrence_set: ["RRULE:FREQ=WEEKLY;INTERVAL=1;WKST=SU;BYHOUR=20;BYDAY=MO,TU,WE,SA"] } } }),
+          JSON.stringify({ data: { id: "200", type: "chore", relationships: { category: { data: { id: "7", type: "category" } } }, attributes: { summary: "Renamed", start_time: "10:00", recurrence_set: ["RRULE:FREQ=WEEKLY;INTERVAL=1;WKST=SU;BYHOUR=20;BYDAY=MO,TU,WE,SA"] } } }),
           { status: 200 }
         );
       }
@@ -187,6 +187,24 @@ describe("update_chore on the other kinds", () => {
     expect(writes(seen)[0].url).toContain("/chores/300-2026-11-03");
     expect(writes(seen)[0].body).toEqual({ reward_points: 3 });
     expect(r.text).toContain("Changed from 2026-11-03 on");
+  });
+
+  // Captured 2026-12-22 on a weekly chore's first day: {start_time, category_id}, and the id stayed.
+  it("sends time and person as the app does, and does not claim a new id when the series kept its own", async () => {
+    const seen = stub();
+    const r = await call("update_chore", { choreId: "200", time: "10:00 AM", assignee: "Jordan" });
+    expect(writes(seen)[0].url).toMatch(/\/chores\/200$/);
+    expect(writes(seen)[0].body).toEqual({ start_time: "10:00", category_id: "7" });
+    expect(r.text).toContain("keeps its id");
+    expect(r.text).not.toMatch(/stale|Warning/);
+    expect((await call("update_chore", { choreId: "300-2026-11-03", time: "11:00" })).text).toContain("does not show the new time");
+  });
+
+  it("refuses a time that is not one, and a person for an Up for Grabs chore", async () => {
+    const seen = stub();
+    for (const args of [{ choreId: "555", time: "noon" }, { choreId: "555", time: "25:00" }, { choreId: "556", assignee: "Jordan" }]) expect((await call("update_chore", args)).isError).toBe(true);
+    expect((await call("create_chore", { summary: "x", assignee: "Jordan", time: "noon" })).isError).toBe(true);
+    expect(writes(seen)).toEqual([]);
   });
 });
 

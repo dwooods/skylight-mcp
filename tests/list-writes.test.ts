@@ -8,10 +8,10 @@ import { HOSTED_DESTRUCTIVE_ALLOWLIST, HOSTED_EFFECTS } from "../src/worker/mcp.
 
 const config = { frameId: "frame-1", timezone: "UTC", token: "test-access-1", authType: "bearer" as const };
 
-async function call(name: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
+/** Registers exactly what the hosted server registers, or with `local` everything. */
+async function call(name: string, args: Record<string, unknown>, local = false): Promise<{ text: string; isError: boolean }> {
   const server = new McpServer({ name: "skylight", version: "t" });
-  // Register exactly what the hosted server registers.
-  registerTools(server, { hasPlus: true, effects: HOSTED_EFFECTS, include: HOSTED_DESTRUCTIVE_ALLOWLIST, photos: false });
+  registerTools(server, local ? { hasPlus: true, photos: false } : { hasPlus: true, effects: HOSTED_EFFECTS, include: HOSTED_DESTRUCTIVE_ALLOWLIST, photos: false });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   const req = new Request("https://w.example/mcp", {
@@ -107,5 +107,119 @@ describe("naming a list", () => {
     expect(seen).toEqual([]);
     await call("delete_list", { listName: "Groceries", confirm: true });
     expect(seen).toMatchObject([{ method: "DELETE", path: "/lists/5" }]);
+  });
+});
+
+/** A grocery list whose items the test can change, with a stand-in for the organizer. */
+function grocery(opts: { statuses?: string[]; sorts?: boolean; failPoll?: boolean } = {}) {
+  const items = [
+    { id: "51", type: "list_item", attributes: { label: "Milk", status: "pending", section: null as string | null } },
+    { id: "52", type: "list_item", attributes: { label: "Eggs", status: "completed", section: null as string | null } },
+  ];
+  const statuses = [...(opts.statuses ?? ["done"])];
+  const seen: Seen[] = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    const path = new URL(String(url)).pathname.replace("/api/frames/frame-1", "");
+    if (method !== "GET") seen.push({ path, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
+    const job = (status: string) => json({ data: { id: "77", type: "auto_creation_intent", attributes: { status } } });
+    if (method === "POST" && path === "/auto_creation_intents") return job("processing");
+    if (path === "/auto_creation_intents/77") {
+      if (opts.failPoll) return json({}, 500);
+      const status = statuses.length > 1 ? statuses.shift()! : statuses[0]!;
+      if (status !== "processing" && opts.sorts !== false) items[0]!.attributes.section = "Dairy";
+      return job(status);
+    }
+    if (path === "/lists") return json({ data: LISTS });
+    return json({ data: LISTS.find((l) => path === `/lists/${l.id}`), included: items });
+  });
+  return { seen, items };
+}
+
+// Captured 2026-12-22: the app deletes one item and clears the completed ones with the same request.
+describe("deleting items", () => {
+  it("delete_list_item names the item, then sends bulk_destroy", async () => {
+    const { seen } = grocery();
+    expect((await call("delete_list_item", { listId: "5", itemId: "51" })).text).toContain('"Milk" from the list "Groceries"');
+    expect((await call("delete_list_item", { listId: "5", itemId: "404", confirm: true })).isError).toBe(true);
+    expect(seen).toEqual([]);
+    await call("delete_list_item", { listId: "5", itemId: "51", confirm: true });
+    expect(seen).toEqual([{ method: "DELETE", path: "/lists/5/list_items/bulk_destroy", body: { ids: ["51"] } }]);
+  });
+
+  it("delete_completed_list_items deletes only what the preview named", async () => {
+    const { seen, items } = grocery();
+    const preview = await call("delete_completed_list_items", { listName: "Groceries" }, true);
+    expect(preview.text).toContain('["52"]');
+    expect(preview.text).not.toContain("Milk");
+    expect((await call("delete_completed_list_items", { listId: "5", confirm: true }, true)).isError).toBe(true);
+    // Not checked off, so not part of any preview.
+    expect((await call("delete_completed_list_items", { listId: "5", confirm: true, itemIds: ["51", "52"] }, true)).isError).toBe(true);
+    expect(seen).toEqual([]);
+    items[0]!.attributes.status = "completed"; // after the preview
+    await call("delete_completed_list_items", { listId: "5", confirm: true, itemIds: ["52"] }, true);
+    expect(seen).toEqual([{ method: "DELETE", path: "/lists/5/list_items/bulk_destroy", body: { ids: ["52"] } }]);
+  });
+
+  it("clearing a whole list's completed items is not offered on the hosted server", async () => {
+    const { seen } = grocery();
+    expect((await call("delete_completed_list_items", { listId: "5", confirm: true, itemIds: ["52"] })).isError).toBe(true);
+    expect(seen).toEqual([]);
+  });
+
+  it("delete_list says what goes with it", async () => {
+    grocery();
+    expect((await call("delete_list", { listId: "5" })).text).toMatch(/Groceries.*default grocery list.*2 items: "Milk", "Eggs"/);
+  });
+});
+
+describe("organize_grocery_list", () => {
+  afterEach(() => vi.useRealTimers());
+  const run = async (args: Record<string, unknown>) => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const done = call("organize_grocery_list", args);
+    let settled = false;
+    void done.finally(() => (settled = true));
+    while (!settled) {
+      await vi.advanceTimersByTimeAsync(1500);
+      await new Promise((r) => setImmediate(r));
+    }
+    return done;
+  };
+
+  it("previews, then sends the captured body, waits for the job and names the sections", async () => {
+    const { seen } = grocery({ statuses: ["processing", "processing", "done"] });
+    expect((await run({})).text).toContain("Preview only");
+    expect(seen).toEqual([]);
+    expect((await run({ confirm: true })).text).toContain("Sections: Dairy");
+    expect(seen).toEqual([{ method: "POST", path: "/auto_creation_intents", body: { ext: null, engine: "grocery_list_organizer", list_id: "5", created_via: "app_form", draft_first: false } }]);
+  });
+
+  it("never claims success it did not see: no change, still running, or progress unreadable", async () => {
+    grocery({ sorts: false });
+    expect((await run({ confirm: true })).text).toContain("no item");
+    grocery({ statuses: ["processing"] });
+    expect((await run({ confirm: true })).text).toContain("still sorting");
+    grocery({ failPoll: true });
+    expect((await run({ confirm: true })).text).toContain("do not start it again");
+  });
+
+  it("refuses a list that is not a shopping list", async () => {
+    const { seen } = grocery();
+    expect((await run({ listId: "4", confirm: true })).isError).toBe(true);
+    expect(seen).toEqual([]);
+  });
+});
+
+describe("list type and visibility", () => {
+  it("makes a hidden list of type Other, and shows one again without touching the rest", async () => {
+    const seen = stub();
+    await call("create_list", { label: "Ideas", kind: "other", hidden: true });
+    const r = await call("update_list", { listId: "5", hidden: false });
+    expect(seen[0]!.body).toMatchObject({ kind: "other", hide_on_device: true });
+    expect(seen[1]!.body).toEqual({ label: "Groceries", color: "#2178af", kind: "shopping", hide_on_device: false, draft: false, default_grocery_list: true });
+    expect(r.text).toContain("shown on the display");
+    expect((await call("get_lists", {})).text).toContain("Hidden on the display");
   });
 });
