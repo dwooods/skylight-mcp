@@ -7,7 +7,7 @@ import { registerTools } from "../src/tools/registry.js";
 
 const config = { frameId: "frame-1", timezone: "UTC", token: "test-access-1", authType: "bearer" as const };
 
-async function call(name: string): Promise<{ text: string; isError: boolean }> {
+async function call(name: string, args: Record<string, unknown> = {}): Promise<{ text: string; isError: boolean }> {
   const server = new McpServer({ name: "skylight", version: "t" });
   registerTools(server, { hasPlus: true, photos: false });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
@@ -15,7 +15,7 @@ async function call(name: string): Promise<{ text: string; isError: boolean }> {
   const req = new Request("https://w.example/mcp", {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } }),
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
   });
   const res = await runWithContext({ client: new SkylightClient(config, null), config }, () => transport.handleRequest(req));
   const json = (await res.json()) as { result: { content: Array<{ text: string }>; isError?: boolean } };
@@ -29,12 +29,12 @@ const item = (id: string, summary: string, routine: boolean, emoji: string | nul
   attributes: { id: Number(id), summary, emoji_icon: emoji, routine, reward_points: points },
 });
 
-function stub(body: unknown): Array<{ url: string; method: string }> {
-  const seen: Array<{ url: string; method: string }> = [];
+function stub(body: unknown): Array<{ url: string; method: string; body?: unknown }> {
+  const seen: Array<{ url: string; method: string; body?: unknown }> = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init: RequestInit = {}) => {
-      seen.push({ url: String(url), method: init.method ?? "GET" });
+      seen.push({ url: String(url), method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined });
       return new Response(JSON.stringify(body), { status: 200 });
     })
   );
@@ -73,5 +73,24 @@ describe("get_task_box", () => {
     expect(out.isError).toBe(true);
     expect(out.text).toContain("items, meta");
     expect(out.text).not.toContain("Private chore name");
+  });
+});
+
+describe("create_task", () => {
+  it("sends the web app's flat body, with no JSON:API wrapper", async () => {
+    const seen = stub({ data: item("9", "Clean garage", false, "🧹", 2) });
+    const out = await call("create_task", { summary: "Clean garage", emoji: "🧹", rewardPoints: 2 });
+    expect(out.isError).toBe(false);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ method: "POST" });
+    expect(seen[0]!.url).toMatch(/\/task_box\/items$/);
+    expect(seen[0]!.body).toEqual({ summary: "Clean garage", emoji_icon: "🧹", routine: false, reward_points: 2 });
+  });
+
+  it("does not claim success when Skylight returns no item", async () => {
+    stub({ data: null });
+    const out = await call("create_task", { summary: "Clean garage" });
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain("check get_task_box");
   });
 });

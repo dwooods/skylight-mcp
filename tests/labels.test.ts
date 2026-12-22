@@ -53,7 +53,7 @@ function event(id: string, ...categoryIds: string[]) {
 }
 
 /** Fake Skylight: categories and events; DELETE on a category removes it after `lagReads` more reads. */
-function stub(opts: { lagReads?: number; deleteStatus?: number; neverGone?: boolean } = {}) {
+function stub(opts: { lagReads?: number; deleteStatus?: number; neverGone?: boolean; dropsEvents?: boolean } = {}) {
   let cats = [DEAD, DEAD2, FEED, USED, PROFILE, PROFILE2];
   const events = [event("e1", "403", "301"), event("e2", "403"), event("e3", "302"), event("e4", "404"), event("e5", "404", "301")];
   let pending: string | null = null;
@@ -66,8 +66,13 @@ function stub(opts: { lagReads?: number; deleteStatus?: number; neverGone?: bool
       const method = init?.method ?? "GET";
       if (method === "DELETE") {
         deletes.push(u);
+        const target = new URL(u).searchParams.get("reassign_to_category_id");
+        const source = new URL(u).pathname.split("/").pop()!;
+        if (target && !opts.dropsEvents) {
+          for (const e of events) for (const c of e.relationships.categories.data) if (c.id === source) c.id = target;
+        }
         if (opts.deleteStatus && opts.deleteStatus >= 400) return new Response("{}", { status: opts.deleteStatus });
-        pending = u.split("/").pop()!;
+        pending = source;
         lag = opts.lagReads ?? 0;
         if (lag === 0 && !opts.neverGone) cats = cats.filter((c) => c.id !== pending);
         return new Response(null, { status: 204 });
@@ -193,6 +198,44 @@ describe("delete_label", () => {
     const { deletes } = stub();
     const out = await call("delete_label", { labelId: "../frames", confirm: true });
     expect(out.isError).toBe(true);
+    expect(deletes).toEqual([]);
+  });
+
+  it("mergeInto previews without a DELETE and names both labels", async () => {
+    const { deletes } = stub();
+    const out = await call("delete_label", { labelId: "404", mergeInto: "402" });
+    expect(out.isError).toBe(false);
+    expect(out.text).toMatch(/nothing changed.*2 upcoming events from "Spring League".*to "7th Grade"/s);
+    expect(deletes).toEqual([]);
+  });
+
+  it("mergeInto sends the app's own request and confirms the events moved", async () => {
+    const { deletes } = stub();
+    const out = await call("delete_label", { labelId: "404", mergeInto: "402", confirm: true });
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0]).toMatch(/\/api\/frames\/frame-1\/categories\/404\?reassign_to_category_id=402$/);
+    expect(out).toMatchObject({ isError: false });
+    expect(out.text).toContain("its 2 upcoming events carry the new one");
+  });
+
+  it("mergeInto reports an error when the events did not move", async () => {
+    stub({ dropsEvents: true });
+    const out = await call("delete_label", { labelId: "404", mergeInto: "402", confirm: true });
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain("2 of its 2 upcoming events do not show the new label");
+  });
+
+  it.each([
+    ["a profile target", "404", "301", "is a profile"],
+    ["itself", "404", "404", "into itself"],
+    ["an unknown target", "404", "999", "No label with ID 999"],
+    ["a source a feed writes to", "403", "402", "synced calendar"],
+    ["a profile source", "301", "402", "is a profile"],
+  ])("mergeInto refuses %s, even with confirm", async (_name, labelId, mergeInto, reason) => {
+    const { deletes } = stub();
+    const out = await call("delete_label", { labelId, mergeInto, confirm: true });
+    expect(out.isError).toBe(true);
+    expect(out.text).toContain(reason);
     expect(deletes).toEqual([]);
   });
 

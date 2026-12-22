@@ -481,7 +481,7 @@ last captured are recorded in the repository's build log.
 | Recipes (Plus) | Read, create, update, delete recipes; push ingredients to the grocery list | All, delete included | Inherited |
 | Messages | Read; post to everyone or to named profiles (silent by default); edit text and sender (everyone-messages only); delete | All four, delete included | Live-tested |
 | Chores and routines | Read (routines marked, Up for Grabs included); create, update, delete chores; mark one occurrence of a routine or recurring chore done or not done | All, delete included | Read, create and delete live-tested; completion captured live, tool not yet run live; the rest inherited |
-| Task box | List items; add a task; delete a template by id | Yes, delete included | List and delete live-tested; add inherited |
+| Task box | List items; add a task; delete a template by id | Yes, delete included | List and delete live-tested; add uses the captured request, not yet run live |
 | Lists | Read lists and items; create, update, delete lists and items | All, delete included | Inherited |
 | Family and devices | Profiles with IDs, avatars, colours, household info, devices | Yes | Profiles live-tested; the rest inherited |
 | Rewards (Plus) | Read points (by profile) and rewards; create, update, redeem, unredeem, delete | All, delete included | Points read, create and delete live-tested; the rest inherited |
@@ -578,7 +578,7 @@ Messages are the notes shown on the frame (Skylight's web app calls them "nudges
 | Tool | Effect | Description |
 |------|--------|-------------|
 | `get_lists` | read | All lists |
-| `get_list_items` | read | Items in one list |
+| `get_list_items` | read | Items in one list, with the ids `update_list_item` and `delete_list_item` need |
 | `create_list` | write | Create a list |
 | `update_list` | write | Rename or change a list |
 | `create_list_item` | write | Add an item |
@@ -594,7 +594,7 @@ Messages are the notes shown on the frame (Skylight's web app calls them "nudges
 | `get_frame_info` | read | Household/frame information |
 | `get_devices` | read | Skylight devices |
 | `get_labels` | read | Calendar labels (team, school year, holiday feed: the groupings that are not family members), each with its count of upcoming events and whether a synced calendar still writes to it, so unused ones are easy to spot |
-| `delete_label` | destructive | Delete one calendar label (the iOS app can do this; the web app cannot). Preview first, then `confirm: true`; the preview lists the upcoming events that carry only this label, because those are removed with it, while events that also have a profile or another label stay and lose it. Refuses, even with confirm, a profile (family member) and a label a synced calendar still writes to (that would unsync the calendar). Confirms by reading the label list back. Local server only |
+| `delete_label` | destructive | Delete one calendar label, or merge it into another with `mergeInto` (its events move, none are removed; captured, not yet run live on a label with events). The iOS app can do both; the web app neither. Preview first, then `confirm: true`; the preview lists the upcoming events that carry only this label, because those are removed with it, while events that also have a profile or another label stay and lose it. Refuses, even with confirm, a profile (family member) and a label a synced calendar still writes to (that would unsync the calendar). Confirms by reading the label list back. Local server only |
 | `get_avatars` | read | Available profile avatars |
 | `get_colors` | read | Available profile colours |
 

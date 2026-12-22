@@ -91,12 +91,26 @@ export function labelDeleteRefusal(cat: CategoryResource): string | null {
 }
 
 /**
- * Delete a calendar label. No capture of this request exists (the web app has
- * no delete for labels); the path mirrors the other resources. The caller
- * must have applied labelDeleteRefusal first.
+ * Delete a calendar label: `DELETE /categories/{id}` (captured from the iOS app 2026-11-04, 204).
+ * With `reassignTo` the same call is the app's Merge Label: Skylight moves the label's events to
+ * that label first (`?reassign_to_category_id=`, 200). The caller must have applied
+ * labelDeleteRefusal, and labelMergeRefusal for a merge, first.
  */
-export async function deleteCategory(categoryId: string): Promise<void> {
+export async function deleteCategory(categoryId: string, reassignTo?: string): Promise<void> {
   if (!/^\d+$/.test(categoryId)) throw new Error("categoryId must be numeric.");
-  await getClient().request(`/api/frames/{frameId}/categories/${categoryId}`, { method: "DELETE" });
+  if (reassignTo !== undefined && !/^\d+$/.test(reassignTo)) throw new Error("reassignTo must be numeric.");
+  await getClient().request(`/api/frames/{frameId}/categories/${categoryId}`, {
+    method: "DELETE",
+    params: reassignTo === undefined ? undefined : { reassign_to_category_id: reassignTo },
+  });
   clearLookupCache();
+}
+
+/** Why a label cannot take over another label's events, or null when it can. */
+export function labelMergeRefusal(from: CategoryResource, into: CategoryResource): string | null {
+  if (String(from.id) === String(into.id)) return "A label cannot be merged into itself.";
+  if (into.attributes.linked_to_profile) {
+    return `"${into.attributes.label}" is a profile (a family member). Merging into a profile has not been captured, so only another label is accepted.`;
+  }
+  return null;
 }

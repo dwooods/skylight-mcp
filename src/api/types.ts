@@ -213,11 +213,12 @@ export interface CreateChoreRequest {
   };
 }
 
+/** Flat, as the web app sends it (captured 2026-11-08). A JSON:API `data` wrapper is not read by Skylight's writes. */
 export interface CreateTaskBoxItemRequest {
-  data: {
-    type: "task_box_item";
-    attributes: Partial<TaskBoxItemAttributes>;
-  };
+  summary: string;
+  emoji_icon: string | null;
+  routine: boolean;
+  reward_points: number | null;
 }
 
 // List request types

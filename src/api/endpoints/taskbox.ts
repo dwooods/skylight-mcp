@@ -14,8 +14,8 @@ export interface CreateTaskBoxItemOptions {
 }
 
 /**
- * Create a task box item
- * Task box items are unscheduled tasks that can later be assigned to specific dates
+ * Create a Task Box template: `POST /task_box/items` with a flat body, answered with one item
+ * (captured from the web app 2026-11-08, 200). Templates have no assignee and no date.
  */
 export async function createTaskBoxItem(
   options: CreateTaskBoxItemOptions
@@ -23,15 +23,10 @@ export async function createTaskBoxItem(
   const client = getClient();
 
   const request: CreateTaskBoxItemRequest = {
-    data: {
-      type: "task_box_item",
-      attributes: {
-        summary: options.summary,
-        emoji_icon: options.emojiIcon ?? null,
-        routine: options.routine ?? false,
-        reward_points: options.rewardPoints ?? null,
-      },
-    },
+    summary: options.summary,
+    emoji_icon: options.emojiIcon ?? null,
+    routine: options.routine ?? false,
+    reward_points: options.rewardPoints ?? null,
   };
 
   const response = await client.post<TaskBoxItemResponse>(
@@ -39,6 +34,7 @@ export async function createTaskBoxItem(
     request
   );
 
+  if (!response?.data?.id) throw new Error("Skylight accepted the task but returned no item; check get_task_box before retrying.");
   return response.data;
 }
 
