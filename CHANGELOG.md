@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.36.0] - 2026-12-22
 
-Built from two web app captures of lists and chores (2026-12-22). A first live run of the library (2026-12-22) passed for lists, rewards, Task Box and Up for Grabs chores. Chores given to a person have not passed yet, and none of the new MCP tools has been run live.
+Built from two web app captures of lists and chores (2026-12-22). The library functions passed `scripts/library-household-live-check.mjs --list` on a real frame (2026-12-22), except changing a chore's person and monthly repeats, which it does not cover. The new MCP tools have not been run live.
 
 ### Fixed
 - **Deleting a repeating chore could go out without a scope.** Skylight uses three id forms: `{series}-{date}-{HHMM}` for a routine, `{series}-{date}` for a repeating chore that is not a routine, and a plain number for that chore's first day. Only the first was recognised, so the other two were treated as one-off chores by `delete_chore` (and by the library's `chores.delete` in 1.35.0, never published). What Skylight does with such a request is unknown. The chore is now read first and its own `recurring` field decides; an id that cannot be found is refused.
