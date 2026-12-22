@@ -183,6 +183,8 @@ export interface RewardResource {
   type: "reward";
   id: string;
   attributes: RewardAttributes;
+  /** The one profile it is for. */
+  relationships?: { category?: { data?: { type?: string; id: string } | null } };
 }
 
 export interface RewardPointAttributes {
@@ -279,42 +281,5 @@ export interface UpdateCalendarEventRequest {
 }
 
 export type CalendarEventResponse = JsonApiResponse<CalendarEventResource>;
-
-// Reward request types
-export interface CreateRewardRequest {
-  data: {
-    type: "reward";
-    attributes: {
-      name: string;
-      description?: string | null;
-      emoji_icon?: string | null;
-      point_value: number;
-      respawn_on_redemption?: boolean;
-    };
-    relationships?: {
-      categories?: {
-        data: JsonApiResourceId[];
-      };
-    };
-  };
-}
-
-export interface UpdateRewardRequest {
-  data: {
-    type: "reward";
-    attributes: Partial<{
-      name: string;
-      description: string | null;
-      emoji_icon: string | null;
-      point_value: number;
-      respawn_on_redemption: boolean;
-    }>;
-    relationships?: {
-      categories?: {
-        data: JsonApiResourceId[];
-      };
-    };
-  };
-}
 
 export type RewardResponse = JsonApiResponse<RewardResource>;

@@ -130,7 +130,7 @@ describe("library entry, from the importer's side (packed package)", () => {
       profiles: ["list"],
       labels: ["list"],
       chores: ["create", "createRoutine", "delete", "list", "previewCreate", "previewCreateRoutine", "previewDelete", "previewSetDone", "previewSkip", "previewUpdate", "setDone", "skip", "update"],
-      rewards: ["balances", "create", "delete", "list", "previewCreate", "previewDelete"],
+      rewards: ["adjustStars", "balances", "create", "delete", "list", "previewAdjustStars", "previewCreate", "previewDelete", "previewRedeem", "previewUnredeem", "previewUpdate", "redeem", "unredeem", "update"],
       taskBox: ["create", "delete", "list", "previewCreate", "previewDelete"],
       messages: ["create", "delete", "list", "previewCreate", "previewDelete", "previewUpdate", "update"],
       meals: ["categories", "create", "delete", "previewCreate", "previewDelete", "previewUpdate", "recipe", "recipes", "sittings", "update"],
@@ -416,7 +416,7 @@ describe("event create, stage 1 of library writes (2026-11-15)", () => {
     expect(out).toEqual({
       action: "create", title: "Practice", start: "2037-03-03T16:00:00.000-08:00", end: "2037-03-03T17:00:00.000-08:00", allDay: false,
       location: "Gym", notes: "Bring water", profileIds: ["11"], profiles: ["Alex"], labelIds: ["91"], labels: ["Chores"],
-      calendar: { id: "skylight", label: "Skylight", kind: "skylight" }, timezone: "America/Los_Angeles", repeat: null, warnings: [],
+      calendar: { id: "skylight", label: "Skylight", kind: "skylight" }, timezone: "America/Los_Angeles", countdown: false, repeat: null, warnings: [],
     });
   });
 
@@ -860,7 +860,9 @@ describe("library writes stage 2: series create, update, delete (2026-11-16)", (
       [`{ id: "6001-2119392000", date: "2037-03-03", version: v["6001-2119392000"], changes: { title: "x" } }`, "scope_required"],
       [`{ id: "6001-2119392000", date: "2037-03-03", version: v["6001-2119392000"], scope: "future", changes: { title: "x" } }`, "scope_not_allowed"],
       [`{ id: "5001", date: "2037-03-03", version: v["5001"], scope: "one", changes: { title: "x" } }`, "scope_not_allowed"],
-      [`{ id: "6001-2119392000", date: "2037-03-03", version: v["6001-2119392000"], scope: "all", changes: { notes: "x" } }`, "unsupported"],
+      [`{ id: "6001-2119392000", date: "2037-03-03", version: v["6001-2119392000"], scope: "one", changes: { notes: "x" } }`, "unsupported"],
+      [`{ id: "6001-2119392000", date: "2037-03-03", version: v["6001-2119392000"], scope: "all", changes: { location: "x" } }`, "unsupported"],
+      [`{ id: "6001-2119392000", date: "2037-03-03", version: v["6001-2119392000"], scope: "all", changes: { notes: "x" } }`, "ok-preview"],
       [`{ id: "6001-2119392000", date: "2037-03-03", version: v["6001-2119392000"], scope: "all", changes: { start: "2037-03-04T16:00", end: "2037-03-04T17:00" } }`, "unsupported"],
       [`{ id: "6001-2119392000", date: "2037-03-03", version: v["6001-2119392000"], scope: "all", changes: { start: "2037-03-03T18:00" } }`, "invalid_time"],
       [`{ id: "5001", date: "2037-03-03", version: v["5001"], changes: { end: "2037-03-03T15:00" } }`, "end_before_start"],

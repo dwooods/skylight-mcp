@@ -1,6 +1,8 @@
 // Live check of the library's chores, lists, rewards, Task Box and message functions against your own frame.
 // Run from the clone after `npm run build`:
 //   node scripts/library-household-live-check.mjs              everything except messages
+//   node scripts/library-household-live-check.mjs --later-message   also schedules a weekly message 60 days ahead, edits and deletes it
+//   node scripts/library-household-live-check.mjs --event      also makes a one-off and a weekly event on Skylight's own calendar 60 days ahead
 //   node scripts/library-household-live-check.mjs --message    also sends one message, which SHOWS ON EVERY DEVICE
 //
 // WRITES, each read back, all undone by the end: chores about 60 days ahead (a one-off, an Up for Grabs, a daily
@@ -104,7 +106,25 @@ await step("routine", async () => {
 await step("reward", async () => {
   const [r] = await sky.rewards.create({ title: TITLE, points: 100, profileIds });
   check(r.points === 100 && r.profileId === profile.id, "rewards.create stored the cost and the person");
-  check((await sky.rewards.delete({ id: r.id, version: r.version })).deleted, "rewards.delete read back gone");
+  const e = await sky.rewards.update({ id: r.id, version: r.version, points: 1, description: "Live check" });
+  check(e.points === 1 && e.description === "Live check" && e.title === TITLE && e.profileId === profile.id, "rewards.update changed the cost and kept the rest");
+  // One star in, one star out: the balance and the lifetime count end where they started.
+  const stars = async () => (await sky.rewards.balances()).find((b) => b.profileId === profile.id);
+  const before = await stars();
+  const given = await sky.rewards.adjustStars({ profileId: profile.id, by: 1, balance: before.balance });
+  check(given.balance === before.balance + 1, "rewards.adjustStars gave one star");
+  let open = e;
+  await step("redeem", async () => {
+    const done = await sky.rewards.redeem({ id: e.id, version: e.version });
+    check(done.redeemedAt !== null && (await stars()).balance === before.balance, "rewards.redeem spent it");
+    open = await sky.rewards.unredeem({ id: done.id, version: done.version });
+    check(open.redeemedAt === null && (await stars()).balance === before.balance + 1, "rewards.unredeem gave it back");
+  });
+  const now = await stars();
+  if (now.balance === before.balance + 1) await sky.rewards.adjustStars({ profileId: profile.id, by: -1, balance: now.balance });
+  const after = await stars();
+  check(after.balance === before.balance && after.lifetime === before.lifetime, "the star balance and lifetime count are back to what they were");
+  check((await sky.rewards.delete({ id: open.id, version: open.version })).deleted, "rewards.delete read back gone");
 });
 
 await step("weekly chore", async () => {
@@ -146,6 +166,44 @@ if (process.argv.includes("--list")) {
   });
 } else console.log("info lists were not written; add --list to check them (the test list is deleted again)");
 
+const LATER = process.argv.includes("--later-message");
+if (LATER) {
+  await step("later message", async () => {
+    // In the evening, where the last day is the one a wrong end date would lose.
+    const days = async () => (await sky.messages.list({ from: date, to: dateIn(82) })).filter((m) => m.text.startsWith(TITLE)).map((m) => `${m.text.length} ${new Date(m.deliverAt).toLocaleDateString("en-CA", { timeZone: cfg.timezone })}`).sort().join(" ");
+    const want = (text) => [60, 67, 74].map((d) => `${text.length} ${dateIn(d)}`).join(" ");
+    const m = await sky.messages.create({ text: TITLE, profileIds, sendAt: `${date}T19:30`, repeatWeeklyUntil: dateIn(74) });
+    check(m.recurring && (await days()) === want(TITLE), "a weekly message shows on its first to its last day, and no later");
+    const edited = `${TITLE} (edited)`;
+    const second = (await sky.messages.list({ from: dateIn(67), to: dateIn(67) })).find((x) => x.id === m.id);
+    const u = await sky.messages.update({ id: second.id, version: second.version, date: dateIn(67), text: edited });
+    check(u.text === edited && (await days()) === want(edited), "messages.update from the second day changed every day and moved none");
+    check((await sky.messages.delete({ id: u.id, version: u.version, date: dateIn(67) })).deleted && (await days()) === "", "messages.delete read back gone on every day");
+  });
+} else console.log("info no message was scheduled; add --later-message to check that (60 days ahead, deleted again)");
+
+const EVENT = process.argv.includes("--event");
+const events = async () => (await sky.calendar.events({ from: date, to: dateIn(75) })).filter((e) => e.title === TITLE);
+if (EVENT) {
+  await step("event", async () => {
+    let e = await sky.calendar.create({ title: TITLE, start: `${date}T10:00`, end: `${date}T11:00`, calendar: "skylight", profileIds, countdown: true });
+    check(e.countdown === true, "calendar.create turned a countdown on");
+    e = await sky.calendar.update({ id: e.id, date, version: e.version, changes: { countdown: false } });
+    check(e.countdown === false, "calendar.update turned it off");
+    await sky.calendar.delete({ id: e.id, date, version: e.version });
+  });
+  await step("series notes", async () => {
+    let e = await sky.calendar.create({ title: TITLE, start: `${date}T10:00`, end: `${date}T11:00`, calendar: "skylight", profileIds, repeat: { every: "week", until: dateIn(74) } });
+    // Notes are not part of the read, but each day's version covers them.
+    const old = new Set((await events()).map((x) => x.version));
+    e = await sky.calendar.update({ id: e.id, date, version: e.version, scope: "all", changes: { notes: "Live check" } });
+    const all = await events();
+    check(old.size === 3 && all.length === 3 && all.every((x) => !old.has(x.version)), "calendar.update changed the notes on every day of a series");
+    await sky.calendar.delete({ id: e.id, date, version: e.version, scope: "all" });
+    check((await events()).length === 0, "both test events read back gone");
+  });
+} else console.log("info no event was written; add --event to check countdowns and series notes (60 days ahead, deleted again)");
+
 if (process.argv.includes("--message")) {
   await step("message", async () => {
     const m = await sky.messages.create({ text: TITLE });
@@ -165,6 +223,15 @@ await step("clean-up", async () => {
   }
   for (const r of await sky.rewards.list()) if (r.title === TITLE) await sky.rewards.delete({ id: r.id, version: r.version });
   for (const t of await sky.taskBox.list()) if (t.title === TITLE) await sky.taskBox.delete({ id: t.id, version: t.version });
+  if (LATER) {
+    for (const d of [60, 67, 74]) for (const m of await sky.messages.list({ from: dateIn(d), to: dateIn(d) })) if (m.text.startsWith(TITLE)) await sky.messages.delete({ id: m.id, version: m.version, date: dateIn(d) });
+  }
+  if (EVENT) {
+    for (let left = await events(), tries = 0; left.length && tries < 6; left = await events(), tries++) {
+      const e = left[0];
+      await sky.calendar.delete({ id: e.id, date: e.start.slice(0, 10), version: e.version, ...(e.recurring ? { scope: "all" } : {}) });
+    }
+  }
   if (process.argv.includes("--message")) {
     for (const m of await sky.messages.list({ from: dateIn(-1), to: dateIn(0) })) if (m.text.startsWith(TITLE)) await sky.messages.delete({ id: m.id, version: m.version });
   }

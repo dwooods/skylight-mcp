@@ -594,6 +594,7 @@ Parameters:
   - Skylight SKIPS a month that has no such day (a monthly series on the 29th-31st misses short months; a 5th weekday misses most months) and a year without Feb 29. Nothing is moved. The preview lists what is skipped: tell the person before they confirm.
 - dinner: true makes a free-tier "Dinner plan" instead of an event: Skylight's stand-in for Meals on an account without Plus (an all-day event of kind "meal", tagged "Dinner Plan" by Skylight). Give the dish as summary, startsAt as the date YYYY-MM-DD, and leave out endsAt or set it to the next day; no profiles, calendar or repeat. On a Plus account plan dinners with the meal tools instead. Not yet verified through this tool.
 - calendar: where the event goes. Omit it and the event goes to the household's default calendar for new events, the one the Skylight app preselects (often a linked Google calendar, so it shows for everyone who shares it). Name another linked Google calendar to choose it (see get_source_calendars, kind gmail), or pass "skylight" for Skylight's own calendar, which does NOT appear in Google. If the household has no default Google calendar, an omitted calendar means Skylight's own.
+- countdown: true shows Skylight's countdown to the event. One-off events on Skylight's own calendar only, so pass calendar: "skylight" with it.
 - confirm: required for a series and whenever the event goes to a Google calendar, the default included. Without confirm: true nothing is created; you get a preview (a series lists every date; a Google calendar is named). Show it to the person, get their yes, then call again with confirm: true.
 
 REPEATING SERIES: give startsAt/endsAt as local times with no offset; more than one profile is refused. ALL-DAY SERIES (allDay: true): give startsAt and endsAt as dates YYYY-MM-DD with endsAt the day AFTER startsAt (one day per occurrence; the end is exclusive); verified live 2026-11-09. A series on Skylight's own calendar (calendar: "skylight"; verified live 2026-11-08) shows on the Skylight displays and app, and is NOT written to Google, so people who only use Google Calendar will not see it. On a Google calendar, named or the household default, it is written to Google (a one-off event verified live 2026-11-09; a monthly series verified live 2026-11-16). The default is resolved from the calendar list (a confirmed create to it was verified live 2026-11-16). This tool does not check conflicts: call find_conflicts over the series dates first. To undo a series, delete_calendar_event with scope "all".
@@ -625,14 +626,15 @@ Related: get_family_members lists the profile names and IDs.`,
       calendar: z.string().optional().describe("Where the event goes. Omit for the household's default calendar for new events (what the Skylight app preselects, often a linked Google calendar); name another linked Google calendar (see get_source_calendars); or 'skylight' for Skylight's own calendar, which does not appear in Google."),
       confirm: z.boolean().optional().describe("Series, or any event that goes to a Google calendar (the default included): must be true to create; otherwise a preview is returned."),
       dinner: z.boolean().optional().describe("True for a free-tier Dinner plan (see the tool description)."),
+      countdown: z.boolean().optional().describe("Show a countdown to it. Only for a one-off event with calendar 'skylight'."),
     },
-    async ({ summary, startsAt, endsAt: endsAtArg, allDay, description, location, profiles, categoryIds, repeat, calendar, confirm, dinner }) => {
+    async ({ summary, startsAt, endsAt: endsAtArg, allDay, description, location, profiles, categoryIds, repeat, calendar, confirm, dinner, countdown }) => {
       try {
         const config = getConfig();
         if (dinner) {
           const date = startsAt.trim();
-          if (profiles?.length || categoryIds?.length || calendar || repeat || location || confirm !== undefined) {
-            throw new Error("A dinner plan takes only summary, startsAt (the date), description and endsAt (the next day, optional). Profiles, calendar, repeat, location and confirm are not supported for it.");
+          if (profiles?.length || categoryIds?.length || calendar || repeat || location || countdown || confirm !== undefined) {
+            throw new Error("A dinner plan takes only summary, startsAt (the date), description and endsAt (the next day, optional). Profiles, calendar, repeat, location, countdown and confirm are not supported for it.");
           }
           const body = dinnerPlanEvent({ title: summary, date, description, timeZone: config.timezone });
           if (endsAtArg !== undefined && endsAtArg.trim() !== body.ends_at) {
@@ -662,6 +664,9 @@ Related: get_family_members lists the profile names and IDs.`,
             // Never fall back silently to a calendar nobody else sees.
             throw new Error(`${error instanceof Error ? error.message : String(error)} To write to Skylight's own calendar instead, pass calendar: "${OWN_CALENDAR}".`);
           }
+        }
+        if (countdown && (target || repeat)) {
+          throw new Error(`A countdown is supported on a one-off event on Skylight's own calendar only: ${target ? `pass calendar: "${OWN_CALENDAR}"` : "leave out repeat"}, or turn it on in the Skylight app. Nothing was created.`);
         }
         const destination = target
           ? target.viaDefault
@@ -743,6 +748,7 @@ Related: get_family_members lists the profile names and IDs.`,
           timezone: config.timezone,
           kind: "standard",
           ...(rrule ? { rrule } : {}),
+          ...(countdown ? { countdown_enabled: true } : {}),
           ...(target ? { calendar_id: target.calendarId, calendar_account_id: target.accountId } : {}),
         });
 
@@ -783,11 +789,12 @@ Parameters:
 - description: Updated notes
 - location: Updated location
 - profiles / categoryIds: Updated family member assignments
+- countdown: true or false turns the countdown on or off. Needs date; one-off events on Skylight's own calendar only.
 
 REPEATING EVENTS (the id looks like 12345-1804032000): also give
 - date (required): the occurrence's date, YYYY-MM-DD, from get_calendar_events
 - scope (required): "one" changes only that occurrence (it becomes its own event, detached from the series); "all" changes the whole series AND overwrites any earlier edit made to a single occurrence. There is no "future" scope: Skylight's API refuses it, so do not offer it.
-For a repeating event only the title (summary), the family member assignment and the time of day (startsAt and endsAt, both on the occurrence's date) can be changed here; notes, location and all-day edits on a series have not been verified, so make those in the Skylight app. A time change is verified live for both scopes: "all" moves every occurrence and keeps one series; "one" detaches that occurrence as its own event at the new time and leaves the rest of the series alone. Ids change (series occurrence ids embed the start time; a detached event gets a new plain id), so always re-read before the next call.
+For a repeating event only the title (summary), the family member assignment, the time of day (startsAt and endsAt, both on the occurrence's date) and, with scope "all" on Skylight's own calendar, the notes (description) can be changed here; location and all-day edits on a series have not been verified, so make those in the Skylight app. A time change is verified live for both scopes: "all" moves every occurrence and keeps one series; "one" detaches that occurrence as its own event at the new time and leaves the rest of the series alone. Ids change (series occurrence ids embed the start time; a detached event gets a new plain id), so always re-read before the next call.
 Events on a Google calendar are updated at Google too, for everyone who shares that calendar.
 
 Returns: The updated event details.`,
@@ -801,10 +808,11 @@ Returns: The updated event details.`,
       location: z.string().optional().describe("Updated location"),
       profiles: z.array(z.string()).optional().describe("Profile names to assign instead of the current ones, e.g. [\"Alex\"]."),
       categoryIds: z.array(z.string()).optional().describe("Profile IDs to assign. Prefer profiles."),
-      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Repeating events only: the occurrence's date, YYYY-MM-DD"),
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Repeating events, and any countdown change: the event's date, YYYY-MM-DD"),
       scope: z.enum(["one", "all"]).optional().describe("Repeating events only: \"one\" = this occurrence only; \"all\" = the whole series (overwrites earlier single-occurrence edits). No \"future\": Skylight refuses it."),
+      countdown: z.boolean().optional().describe("Turn the countdown on or off (needs date; one-off events on Skylight's own calendar only)"),
     },
-    async ({ eventId, summary, startsAt, endsAt, allDay, description, location, profiles, categoryIds, date, scope }) => {
+    async ({ eventId, summary, startsAt, endsAt, allDay, description, location, profiles, categoryIds, date, scope, countdown }) => {
       try {
         if (profiles?.length && categoryIds?.length) throw new Error("Give profiles or categoryIds, not both.");
         const tz = getConfig().timezone;
@@ -818,9 +826,13 @@ Returns: The updated event details.`,
           if (!scope) {
             throw new Error(`"${eventId}" is an occurrence of a repeating event, so say how much to change: scope "one" (only that occurrence) or scope "all" (the whole series, overwriting earlier single-occurrence edits). "future" is not available: Skylight refuses it. Nothing was changed.`);
           }
+          if (countdown !== undefined) throw new Error("The countdown of a repeating event has not been verified; change it in the Skylight app. Nothing was changed.");
           if (!date) throw new Error(`A repeating event needs the occurrence's date (YYYY-MM-DD, from get_calendar_events). Nothing was changed.`);
-          if (allDay !== undefined || description !== undefined || location !== undefined) {
-            throw new Error("For a repeating event only the title, the family member assignment and the start and end time can be changed here; all-day, notes and location edits on a series are not verified. Make those in the Skylight app. Nothing was changed.");
+          if (allDay !== undefined || location !== undefined) {
+            throw new Error("For a repeating event only the title, the notes, the family member assignment and the start and end time can be changed here; all-day and location edits on a series are not verified. Make those in the Skylight app. Nothing was changed.");
+          }
+          if (description !== undefined && scope !== "all") {
+            throw new Error('Notes on a repeating event can be changed only for the whole series (scope "all"). Change one day\'s notes in the Skylight app. Nothing was changed.');
           }
           if ((startsAt === undefined) !== (endsAt === undefined)) {
             throw new Error("To change a repeating event's time give both startsAt and endsAt. Nothing was changed.");
@@ -837,8 +849,8 @@ Returns: The updated event details.`,
               throw new Error("endsAt must be after startsAt. Nothing was changed.");
             }
           }
-          if (summary === undefined && !profiles?.length && categoryIds === undefined && startsAt === undefined) {
-            throw new Error("Nothing to change: give a new summary, profiles or a new start and end time. Nothing was changed.");
+          if (summary === undefined && description === undefined && !profiles?.length && categoryIds === undefined && startsAt === undefined) {
+            throw new Error("Nothing to change: give a new summary, description, profiles or a new start and end time. Nothing was changed.");
           }
           const dayEvents = await getCalendarEvents({ dateMin: date, dateMax: date, timezone: tz });
           const event = dayEvents.find((e) => String(e.id) === eventId);
@@ -849,12 +861,16 @@ Returns: The updated event details.`,
           if (a.master_event_id || !(a.recurring === true || a.recurring_config === true)) {
             throw new Error(`"${title}" is not an occurrence of a repeating series. Nothing was changed.`);
           }
+          if (description !== undefined && a.source !== "skylight") {
+            throw new Error("Notes on a whole series can be changed here only on Skylight's own calendar. Change this one in the Skylight app or the calendar it comes from. Nothing was changed.");
+          }
           // The Skylight app always sends the profile assignment with an edit; send the current
           // one unless a new one was asked for, so a title change cannot clear it.
           const current = eventCategoryIds(event);
           const categoryIdsToSend = profiles?.length ? (await resolveProfileIds(profiles)).ids : categoryIds !== undefined ? categoryIds : current;
           const updates: Record<string, unknown> = { category_ids: categoryIdsToSend };
           if (summary !== undefined) updates.summary = summary;
+          if (description !== undefined) updates.description = description;
           if (startsAt !== undefined && endsAt !== undefined) {
             updates.starts_at = withFrameOffset(startsAt, tz);
             updates.ends_at = withFrameOffset(endsAt, tz);
@@ -879,6 +895,18 @@ Returns: The updated event details.`,
         if (location !== undefined) updates.location = location;
         if (profiles?.length) updates.category_ids = (await resolveProfileIds(profiles)).ids;
         else if (categoryIds !== undefined) updates.category_ids = categoryIds;
+        if (countdown !== undefined) {
+          if (!date) throw new Error("Changing the countdown needs the event's date (YYYY-MM-DD, from get_calendar_events). Nothing was changed.");
+          const event = (await getCalendarEvents({ dateMin: date, dateMax: date, timezone: tz })).find((e) => String(e.id) === eventId);
+          if (!event) throw new Error(`No event with ID ${eventId} on ${date}. Nothing was changed. Check the ID and date with get_calendar_events.`);
+          const a = event.attributes as Record<string, unknown>;
+          if (a.source !== "skylight" || a.recurring === true || a.recurring_config === true) {
+            throw new Error("The countdown can be changed here only on a one-off event on Skylight's own calendar; change this one in the Skylight app. Nothing was changed.");
+          }
+          updates.countdown_enabled = countdown;
+          // The app re-sends the people with this change (captured 2026-12-22).
+          updates.category_ids ??= eventCategoryIds(event);
+        }
 
         const event = await updateCalendarEvent(eventId, updates);
 

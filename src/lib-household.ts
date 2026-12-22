@@ -2,9 +2,8 @@
  * Chores, lists, rewards, the Task Box and messages for the library entry (experimental): their DTOs and writes.
  *
  * Only requests captured from the Skylight web app, or run live by this project, are used here. Left out on
- * purpose until captured: a routine's person, undoing a skip, taking an Up for Grabs chore, editing rewards,
- * redeeming, editing Task Box templates, and scheduled, repeating or
- * per-device messages.
+ * purpose until captured: a routine's person, undoing a skip, taking an Up for Grabs chore, editing Task Box
+ * templates, per-device messages, message repeats other than weekly until a date, and editing a repeating message.
  *
  * Same contract as the other library writes (src/lib-writes.ts): a preview and a commit with identical
  * arguments that run one plan against fresh reads, a `version` check on anything that already exists, a
@@ -32,8 +31,8 @@ import {
   type WeekDay,
 } from "./api/endpoints/chores.js";
 import { createList, createListItem, deleteList, deleteListItems, getLists, getListWithItems, moveListItems, updateList, updateListItem, type ListChanges } from "./api/endpoints/lists.js";
-import { createNudge, deleteNudge, findNudge, getNudges, updateNudge, type NudgeResource } from "./api/endpoints/messages.js";
-import { createReward, deleteReward, getRewardPoints, getRewards } from "./api/endpoints/rewards.js";
+import { createNudge, deleteNudge, editableRepeat, findNudge, firstShowing, getNudges, isoWithOffset, parseSendAt, updateNudge, weeklyDates, type NudgeResource } from "./api/endpoints/messages.js";
+import { adjustRewardPoints, createReward, deleteReward, getRewardPoints, getRewards, redeemReward, rewardProfileId, unredeemReward, updateReward } from "./api/endpoints/rewards.js";
 import { attributesOf } from "./api/endpoints/shape.js";
 import { readBackUntil } from "./api/endpoints/source-calendars.js";
 import { createTaskBoxItem, deleteTaskBoxItem, listTaskBoxItems } from "./api/endpoints/taskbox.js";
@@ -41,7 +40,7 @@ import type { CategoryResource, ChoreResource, ListItemForm, ListItemResource, L
 import { ids, noUnknown, obj, realDate, sameText, title } from "./lib-meal-writes.js";
 import { afterWrite, asRead, fnv, mapWriteFailure, settleUnknown, writeError } from "./lib-writes.js";
 import { getTodayDate } from "./utils/dates.js";
-import { addDays, dateInZone } from "./utils/schedule.js";
+import { addDays, dateInZone, zonedToEpoch } from "./utils/schedule.js";
 
 // ---------------------------------------------------------------------------
 // What the importer sees
@@ -95,8 +94,12 @@ export interface RewardDto {
   /** Who can redeem it. A reward made for several people is one reward each. */
   profile: string | null;
   profileId: string | null;
-  /** True when it comes back after being redeemed. */
+  /** True when it comes back, as a new reward with a new id, after being redeemed. */
   respawns: boolean;
+  description: string | null;
+  emoji: string | null;
+  /** ISO instant it was redeemed; null while it is open. */
+  redeemedAt: string | null;
   version: string;
 }
 
@@ -259,6 +262,26 @@ export interface CreateRewardInput {
   profileIds: string[];
   /** Comes back after being redeemed. Default false. */
   respawns?: boolean;
+  /** Up to 2000 characters. */
+  description?: string;
+  emoji?: string;
+}
+
+/** At least one change. An empty `description` clears it. */
+export interface UpdateRewardInput extends ItemRef {
+  title?: string;
+  points?: number;
+  respawns?: boolean;
+  description?: string;
+  emoji?: string;
+}
+
+export interface AdjustStarsInput {
+  profileId: string;
+  /** Stars to add, or a negative number to take away. -1000 to 1000, not 0. */
+  by: number;
+  /** The balance `rewards.balances()` returned. A different one now is refused as "stale", so a retry cannot count twice. */
+  balance: number;
 }
 
 export interface CreateTaskBoxItemInput {
@@ -275,7 +298,7 @@ export interface ItemRef {
 }
 
 export interface CreateMessageInput {
-  /** Up to 300 characters. Shown on every device as soon as `create` runs. */
+  /** Up to 300 characters. Shown on every device, as soon as `create` runs unless `sendAt` is given. */
   text: string;
   /** Recipients. Left out: everyone. */
   profileIds?: string[];
@@ -283,11 +306,26 @@ export interface CreateMessageInput {
   fromProfileId?: string;
   /** Speak it on the frame. Default false. */
   readAloud?: boolean;
+  /** Show it then instead of now: "YYYY-MM-DDTHH:MM" in the frame's time zone, up to a year ahead. */
+  sendAt?: string;
+  /** With `sendAt`: show it again every week on that weekday, up to and including this day (YYYY-MM-DD). */
+  repeatWeeklyUntil?: string;
 }
 
-export interface UpdateMessageInput extends ItemRef {
+/** Names a message by what `messages.list` returned. */
+export interface MessageRef extends ItemRef {
+  /**
+   * The day it shows, in the frame's time zone. Needed when that is more than 31 days from today, and for a
+   * repeating message, whose showings share one id.
+   */
+  date?: string;
+}
+
+export interface UpdateMessageInput extends MessageRef {
   text: string;
   fromProfileId?: string;
+  /** Move it to this time, as for `create`. Left out: the time stays. */
+  sendAt?: string;
 }
 
 export interface HouseholdCreatePreview {
@@ -374,14 +412,19 @@ export function toListItem(i: ListItemResource): ListItemDto {
 
 function toReward(r: RewardResource, names: Names): RewardDto {
   const a = r.attributes;
-  const pid = rewardProfile(r);
-  const dto = { id: String(r.id), title: str(a.name) ?? "", points: num(a.point_value), profile: pid ? (names.get(pid) ?? null) : null, profileId: pid, respawns: a.respawn_on_redemption === true };
-  return { ...dto, version: version(dto.id, dto.title, dto.points, pid, dto.respawns) };
-}
-
-function rewardProfile(r: RewardResource): string | null {
-  const id = (r as { relationships?: { category?: { data?: { id?: unknown } | null } } }).relationships?.category?.data?.id;
-  return id === undefined || id === null ? null : String(id);
+  const pid = rewardProfileId(r);
+  const dto = {
+    id: String(r.id),
+    title: str(a.name) ?? "",
+    points: num(a.point_value),
+    profile: pid ? (names.get(pid) ?? null) : null,
+    profileId: pid,
+    respawns: a.respawn_on_redemption === true,
+    description: str(a.description),
+    emoji: str(a.emoji_icon),
+    redeemedAt: str(a.redeemed_at),
+  };
+  return { ...dto, version: version(dto.id, dto.title, dto.points, pid, dto.respawns, dto.description, dto.emoji, dto.redeemedAt) };
 }
 
 function toTaskBoxItem(t: TaskBoxItemResource): TaskBoxItemDto {
@@ -933,17 +976,151 @@ const MESSAGES = "messages.list()";
 
 async function planCreateReward(input: unknown): Promise<CreatePlan<RewardResource>> {
   const raw = obj(input, "rewards.create");
-  noUnknown(raw, new Set(["title", "points", "profileIds", "respawns"]));
+  noUnknown(raw, new Set(["title", "points", "profileIds", "respawns", "description", "emoji"]));
   const name = title(raw.title);
   const cost = points(raw.points, 100_000, true)!;
   const respawns = flag(raw.respawns, "respawns");
+  const description = notesText(raw.description);
+  const icon = emoji(raw.emoji);
   const who = await people(raw.profileIds);
   return {
-    preview: { action: "create", title: name, profiles: who.names, effect: `Adds the reward "${name}" for ${who.names.join(", ")}, costing ${cost} star${cost === 1 ? "" : "s"}${respawns ? ", available again after each time" : ""}.` },
+    preview: { action: "create", title: name, profiles: who.names, effect: `Adds the reward "${name}" for ${who.names.join(", ")}, costing ${starCount(cost)}${respawns ? ", available again after each time" : ""}.` },
     read: () => getRewards(),
-    write: async () => (await createReward({ name, pointValue: cost, categoryIds: who.ids, respawnOnRedemption: respawns })).map((r) => r.id),
-    expect: who.ids.map((id) => (r) => rewardProfile(r) === id && r.attributes.name === name && r.attributes.point_value === cost && (r.attributes.respawn_on_redemption === true) === respawns),
+    write: async () => (await createReward({ name, pointValue: cost, categoryIds: who.ids, respawnOnRedemption: respawns, description, emojiIcon: icon })).map((r) => r.id),
+    expect: who.ids.map(
+      (id) => (r) =>
+        rewardProfileId(r) === id && r.attributes.name === name && r.attributes.point_value === cost && (r.attributes.respawn_on_redemption === true) === respawns && sameText(r.attributes.description, description ?? null) && sameText(r.attributes.emoji_icon, icon ?? null)
+    ),
     where: REWARDS,
+  };
+}
+
+const starCount = (n: number): string => `${n} star${n === 1 ? "" : "s"}`;
+
+function notesText(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.length > 2000 || CONTROL.test(value)) throw writeError("bad_input", "description must be text of at most 2000 characters.");
+  return value.trim();
+}
+
+/** The reward as it is now: an open one, or one redeemed in the last 30 days (the web app's own window). */
+async function findReward(raw: Record<string, unknown>, redeemed = false) {
+  const ref = itemRef(raw);
+  const read = (): Promise<RewardResource[]> => getRewards(redeemed ? { redeemedAtMin: daysAgo(30) } : {});
+  const [rewards, categories] = await Promise.all([read(), getCategories()]);
+  const names = namesOf(categories);
+  return { ref, ...current(rewards.find((r) => String(r.id) === ref.id), (r) => toReward(r, names), ref.version, REWARDS) };
+}
+
+const daysAgo = (days: number): string => new Date(Date.now() - days * 86_400_000).toISOString();
+
+async function planUpdateReward(input: unknown): Promise<ChangePlan<RewardResource[], RewardDto>> {
+  const raw = obj(input, "rewards.update");
+  noUnknown(raw, new Set(["id", "version", "title", "points", "respawns", "description", "emoji"]));
+  const name = raw.title === undefined ? undefined : title(raw.title);
+  const cost = points(raw.points, 100_000, false);
+  const respawns = raw.respawns === undefined ? undefined : flag(raw.respawns, "respawns");
+  const description = notesText(raw.description);
+  const icon = emoji(raw.emoji);
+  if ([name, cost, respawns, description, icon].every((v) => v === undefined)) throw writeError("bad_input", "Give at least one of title, points, respawns, description and emoji.");
+  const { ref, record, dto } = await findReward(raw);
+  if (dto.profileId === null) throw writeError("unsupported", "Skylight did not say who this reward is for, so it cannot be changed here.");
+  const fits = (r: RewardResource): boolean => {
+    const a = r.attributes;
+    return (
+      (name === undefined || a.name === name) &&
+      (cost === undefined || a.point_value === cost) &&
+      (respawns === undefined || (a.respawn_on_redemption === true) === respawns) &&
+      (description === undefined || sameText(a.description, description)) &&
+      (icon === undefined || sameText(a.emoji_icon, icon))
+    );
+  };
+  const said = [
+    name !== undefined && `renames it to "${name}"`,
+    cost !== undefined && `sets the cost to ${starCount(cost)}`,
+    respawns !== undefined && (respawns ? "makes it available again after each time" : "makes it a one-time reward"),
+    description !== undefined && "changes its description",
+    icon !== undefined && `sets its emoji to ${icon}`,
+  ].filter(Boolean);
+  const changes = !fits(record);
+  return {
+    preview: { action: "update", item: dto, effect: changes ? `The reward "${dto.title}"${dto.profile ? ` for ${dto.profile}` : ""}: ${said.join(" and ")}.` : `The reward "${dto.title}" is already like that. Nothing would change.`, changes },
+    id: ref.id,
+    read: () => getRewards(),
+    write: () => updateReward(record, { name, pointValue: cost, respawnOnRedemption: respawns, description: description === undefined ? undefined : description || null, emojiIcon: icon }),
+    done: (list) => list.some((r) => String(r.id) === ref.id && fits(r)),
+    where: REWARDS,
+  };
+}
+
+async function planRedeemReward(input: unknown): Promise<ChangePlan<RewardResource[], RewardDto>> {
+  const raw = obj(input, "rewards.redeem");
+  noUnknown(raw, new Set(["id", "version"]));
+  const { ref, dto } = await findReward(raw);
+  if (dto.profileId === null || dto.points === null) throw writeError("unsupported", "Skylight did not say who this reward is for or what it costs, so it cannot be redeemed here.");
+  const { balance } = await starsOf(dto.profileId);
+  if (balance < dto.points) throw writeError("not_enough_stars", `The reward costs ${starCount(dto.points)} and the person has ${balance}.`);
+  return {
+    preview: { action: "update", item: dto, effect: `Redeems "${dto.title}"${dto.profile ? ` for ${dto.profile}` : ""}: ${starCount(dto.points)} of ${balance}, leaving ${balance - dto.points}.${dto.respawns ? " It then comes back as a new reward with a new id." : ""}`, changes: true },
+    id: ref.id,
+    read: () => getRewards({ redeemedAtMin: daysAgo(30) }),
+    write: () => redeemReward(ref.id),
+    done: (list) => list.some((r) => String(r.id) === ref.id),
+    where: REWARDS,
+  };
+}
+
+async function planUnredeemReward(input: unknown): Promise<ChangePlan<RewardResource[], RewardDto>> {
+  const raw = obj(input, "rewards.unredeem");
+  noUnknown(raw, new Set(["id", "version"]));
+  const { ref, dto } = await findReward(raw, true);
+  return {
+    preview: { action: "update", item: dto, effect: `Undoes redeeming "${dto.title}"${dto.profile ? ` for ${dto.profile}` : ""}${dto.points === null ? "" : ` and gives ${starCount(dto.points)} back`}.`, changes: true },
+    id: ref.id,
+    read: () => getRewards(),
+    write: () => unredeemReward(ref.id),
+    done: (list) => list.some((r) => String(r.id) === ref.id),
+    where: REWARDS,
+  };
+}
+
+const BALANCES = "rewards.balances()";
+
+async function readBalances(): Promise<StarBalanceDto[]> {
+  const [rows, names] = await Promise.all([getRewardPoints(), getCategories().then((c) => namesOf(c))]);
+  return rows.flatMap((row) => {
+    const a = attributesOf(row);
+    if (a.category_id === undefined || a.category_id === null) return [];
+    const id = String(a.category_id);
+    return [{ profileId: id, profile: names.get(id) ?? null, balance: num(a.current_point_balance), lifetime: num(a.lifetime_points_earned) }];
+  });
+}
+
+async function starsOf(profileId: string): Promise<{ row: StarBalanceDto; balance: number }> {
+  const row = (await readBalances()).find((b) => b.profileId === profileId);
+  if (!row || row.balance === null) throw writeError("unsupported", "Skylight shows no star balance for this person.");
+  return { row, balance: row.balance };
+}
+
+async function planAdjustStars(input: unknown): Promise<ChangePlan<StarBalanceDto[], StarBalanceDto>> {
+  const raw = obj(input, "rewards.adjustStars");
+  noUnknown(raw, new Set(["profileId", "by", "balance"]));
+  const by = raw.by;
+  if (typeof by !== "number" || !Number.isInteger(by) || by === 0 || Math.abs(by) > 1000) throw writeError("bad_input", "by must be a whole number from -1000 to 1000, and not 0.");
+  if (typeof raw.balance !== "number" || !Number.isInteger(raw.balance)) throw writeError("bad_input", "balance must be the person's balance from rewards.balances().");
+  const who = await people([raw.profileId]);
+  const { row, balance } = await starsOf(who.ids[0]!);
+  // The request adds, so sending it twice counts twice: the balance the caller saw is the version check.
+  if (balance !== raw.balance) throw writeError("stale", "The balance changed since it was read. Read rewards.balances() again before changing it.");
+  const after = balance + by;
+  if (after < 0) throw writeError("not_enough_stars", `That would take the balance below zero: the person has ${balance}.`);
+  return {
+    preview: { action: "update", item: row, effect: `${by > 0 ? `Gives ${who.names[0]!} ${starCount(by)}` : `Takes ${starCount(-by)} from ${who.names[0]!}`}: ${balance} now, ${after} after.`, changes: true },
+    id: row.profileId,
+    read: readBalances,
+    write: () => adjustRewardPoints(row.profileId, by),
+    done: (list) => list.some((b) => b.profileId === row.profileId && b.balance === after),
+    where: BALANCES,
   };
 }
 
@@ -1002,66 +1179,95 @@ const senderOf = (n: NudgeResource): string | null => {
 
 async function planCreateMessage(input: unknown, timeZone: string): Promise<CreatePlan<NudgeResource>> {
   const raw = obj(input, "messages.create");
-  noUnknown(raw, new Set(["text", "profileIds", "fromProfileId", "readAloud"]));
+  noUnknown(raw, new Set(["text", "profileIds", "fromProfileId", "readAloud", "sendAt", "repeatWeeklyUntil"]));
   const body = messageText(raw.text);
   const readAloud = flag(raw.readAloud, "readAloud");
+  const at = sendTime(raw.sendAt, timeZone);
+  const days = weekly(raw.repeatWeeklyUntil, at, timeZone);
   // An empty list is refused by people(), never read as "everyone".
   const to = raw.profileIds === undefined ? null : await people(raw.profileIds);
   const from = raw.fromProfileId === undefined ? null : await people([raw.fromProfileId]);
   // A day either side, so a send at midnight is still inside the window.
   const read = (): Promise<NudgeResource[]> => {
-    const today = getTodayDate(timeZone);
-    return getNudges(addDays(today, -1), addDays(today, 1), timeZone);
+    const day = at === undefined ? getTodayDate(timeZone) : dateInZone(at, timeZone);
+    return getNudges(addDays(day, -1), addDays(day, 1), timeZone);
   };
+  const when = at === undefined ? "right away" : `on ${isoWithOffset(at, timeZone).slice(0, 16).replace("T", " at ")}${days ? `, then every week, ${days.length} times in all, the last on ${days[days.length - 1]!}` : ""}`;
   return {
     preview: {
       action: "create",
       title: body,
       profiles: to?.names ?? [],
-      effect: `Shows "${body}" to ${to ? to.names.join(", ") : "everyone"} on every Skylight device right away${from ? `, from ${from.names[0]!}` : ""}${readAloud ? ", read aloud" : ""}.`,
+      effect: `Shows "${body}" to ${to ? to.names.join(", ") : "everyone"} on every Skylight device ${when}${from ? `, from ${from.names[0]!}` : ""}${readAloud ? ", read aloud" : ""}.`,
     },
     read,
-    write: async () => [(await createNudge({ body, readAloud, senderCategoryId: from?.ids[0], recipientCategoryIds: to?.ids, timeZone }))?.id],
+    write: async () => [(await createNudge({ body, readAloud, senderCategoryId: from?.ids[0], recipientCategoryIds: to?.ids, deliverAt: at, repeatWeeklyUntil: raw.repeatWeeklyUntil as string | undefined, timeZone }))?.id],
     expect: [
       (n) => {
         const stored = (n.relationships?.categories?.data ?? []).map((c) => String(c.id)).sort().join(",");
         const audience = to ? n.attributes.all_profiles !== true && stored === [...to.ids].sort().join(",") : n.attributes.all_profiles === true;
-        return audience && sameText(n.attributes.body, body) && senderOf(n) === (from?.ids[0] ?? null);
+        const timed = at === undefined || (Date.parse(n.attributes.deliver_at ?? "") === at && (n.attributes.recurring === true || Boolean(n.attributes.rrule)) === (days !== null));
+        return audience && timed && sameText(n.attributes.body, body) && senderOf(n) === (from?.ids[0] ?? null);
       },
     ],
     where: MESSAGES,
   };
 }
 
+function sendTime(value: unknown, timeZone: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") throw writeError("invalid_time", "sendAt must be a local time YYYY-MM-DDTHH:MM.");
+  try {
+    return parseSendAt(value, timeZone);
+  } catch (error) {
+    throw writeError("invalid_time", (error as Error).message);
+  }
+}
+
+function weekly(until: unknown, at: number | undefined, timeZone: string): string[] | null {
+  if (until === undefined) return null;
+  if (at === undefined || typeof until !== "string") throw writeError("invalid_repeat", "repeatWeeklyUntil is a date, YYYY-MM-DD, and needs sendAt.");
+  try {
+    return weeklyDates(at, until, timeZone);
+  } catch (error) {
+    throw writeError("invalid_repeat", (error as Error).message);
+  }
+}
+
 async function findMessage(raw: Record<string, unknown>, timeZone: string) {
   const ref = itemRef(raw);
-  const [found, categories] = await Promise.all([findNudge(ref.id, timeZone), getCategories()]);
+  const date = raw.date === undefined ? undefined : realDate(raw.date, "date");
+  const [found, categories] = await Promise.all([findNudge(ref.id, timeZone, date), getCategories()]);
   const names = namesOf(categories);
   const { record, dto } = current(found ?? undefined, (n) => toMessage(n, names), ref.version, MESSAGES);
-  return { id: ref.id, record, dto, read: () => findNudge(ref.id, timeZone) };
+  return { id: ref.id, record, dto, read: () => findNudge(ref.id, timeZone, date) };
 }
 
 async function planUpdateMessage(input: unknown, timeZone: string): Promise<ChangePlan<NudgeResource | null, MessageDto>> {
   const raw = obj(input, "messages.update");
-  noUnknown(raw, new Set(["id", "version", "text", "fromProfileId"]));
+  noUnknown(raw, new Set(["id", "version", "date", "text", "fromProfileId", "sendAt"]));
+  const at = sendTime(raw.sendAt, timeZone);
   const body = messageText(raw.text);
   const { id, record, dto, read } = await findMessage(raw, timeZone);
-  if (!dto.toEveryone || !dto.allDevices || dto.recurring) throw writeError("unsupported", "Only a one-time message to everyone on every device can be edited here. Edit this one in the Skylight app.");
+  if ((!dto.toEveryone && dto.profileIds.length === 0) || !dto.allDevices || (dto.recurring && !editableRepeat(record))) throw writeError("unsupported", "Only a message that shows on every device, once or weekly until a date, can be edited here. Edit this one in the Skylight app.");
+  if (dto.recurring && at !== undefined) throw writeError("unsupported", "A repeating message cannot be moved here. Change its time in the Skylight app.");
   const from = raw.fromProfileId === undefined ? null : await people([raw.fromProfileId]);
   const sender = from?.ids[0] ?? senderOf(record);
+  const start = dto.recurring ? await firstShowing(record, timeZone) : record;
+  const moves = at !== undefined && Date.parse(dto.deliverAt ?? "") !== at;
   return {
-    preview: { action: "update", item: dto, effect: `Changes the message to "${body}"${from ? `, from ${from.names[0]!}` : ""}. The change shows on every device right away.`, changes: !sameText(dto.text, body) || sender !== senderOf(record) },
+    preview: { action: "update", item: dto, effect: `Changes the message${dto.recurring ? ", every day it shows," : ""} to "${body}"${from ? `, from ${from.names[0]!}` : ""}${moves ? `, and moves it to ${isoWithOffset(at, timeZone).slice(0, 16).replace("T", " at ")}` : ""}. The change shows on every device right away.`, changes: !sameText(dto.text, body) || moves || sender !== senderOf(record) },
     id,
-    read,
-    write: () => updateNudge({ existing: record, body, senderCategoryId: from?.ids[0], timeZone }),
-    done: (n) => n !== null && sameText(n.attributes.body, body) && senderOf(n) === sender,
+    read: moves ? () => findNudge(id, timeZone, dateInZone(at, timeZone)) : read,
+    write: () => updateNudge({ existing: start, body, senderCategoryId: from?.ids[0], deliverAt: at, timeZone }),
+    done: (n) => n !== null && (!moves || Date.parse(n.attributes.deliver_at ?? "") === at) && sameText(n.attributes.body, body) && senderOf(n) === sender,
     where: MESSAGES,
   };
 }
 
 async function planDeleteMessage(input: unknown, timeZone: string): Promise<ChangePlan<NudgeResource | null, MessageDto>> {
   const raw = obj(input, "messages.delete");
-  noUnknown(raw, new Set(["id", "version"]));
+  noUnknown(raw, new Set(["id", "version", "date"]));
   const { id, record, dto, read } = await findMessage(raw, timeZone);
   return {
     preview: { action: "delete", item: dto, effect: `Permanently deletes the message "${dto.text}"${dto.recurring ? " and all its repeats" : ""} for everyone.`, changes: true },
@@ -1117,12 +1323,24 @@ export interface HouseholdApi {
   };
   /** Needs Skylight Plus. */
   rewards: {
-    list(): Promise<RewardDto[]>;
+    /** The rewards open now. With `redeemedSince` (YYYY-MM-DD), the ones redeemed from that day on instead. */
+    list(options?: { redeemedSince?: string }): Promise<RewardDto[]>;
     /** Stars per person. */
     balances(): Promise<StarBalanceDto[]>;
     previewCreate(input: CreateRewardInput): Promise<HouseholdCreatePreview>;
     /** Resolves with one reward per person, in the order given. */
     create(input: CreateRewardInput): Promise<RewardDto[]>;
+    previewUpdate(input: UpdateRewardInput): Promise<HouseholdChangePreview<RewardDto>>;
+    update(input: UpdateRewardInput): Promise<RewardDto>;
+    previewRedeem(input: ItemRef): Promise<HouseholdChangePreview<RewardDto>>;
+    /** Spends the stars of the person the reward is for. Too few is `not_enough_stars`. Resolves with the redeemed reward. */
+    redeem(input: ItemRef): Promise<RewardDto>;
+    previewUnredeem(input: ItemRef): Promise<HouseholdChangePreview<RewardDto>>;
+    /** Undo a redemption of the last 30 days. Take `id` and `version` from `redeem` or `list({ redeemedSince })`. */
+    unredeem(input: ItemRef): Promise<RewardDto>;
+    previewAdjustStars(input: AdjustStarsInput): Promise<HouseholdChangePreview<StarBalanceDto>>;
+    /** Give stars, or take some away. Never below zero (`not_enough_stars`). Resolves with the new balance. */
+    adjustStars(input: AdjustStarsInput): Promise<StarBalanceDto>;
     previewDelete(input: ItemRef): Promise<HouseholdChangePreview<RewardDto>>;
     delete(input: ItemRef): Promise<{ deleted: true; id: string }>;
   };
@@ -1133,17 +1351,18 @@ export interface HouseholdApi {
     previewDelete(input: ItemRef): Promise<HouseholdChangePreview<TaskBoxItemDto>>;
     delete(input: ItemRef): Promise<{ deleted: true; id: string }>;
   };
-  /** Needs Skylight Plus. Changes reach messages within 31 days either side of today. */
+  /** Needs Skylight Plus. Without a `date`, changes reach messages within 31 days either side of today. */
   messages: {
     /** Both days included, at most 31 days, oldest first. */
     list(range: { from: string; to: string }): Promise<MessageDto[]>;
     previewCreate(input: CreateMessageInput): Promise<HouseholdCreatePreview>;
-    /** Shows on the family's devices at once. */
+    /** Shows on the family's devices at once, unless `sendAt` is given. */
     create(input: CreateMessageInput): Promise<MessageDto>;
     previewUpdate(input: UpdateMessageInput): Promise<HouseholdChangePreview<MessageDto>>;
     update(input: UpdateMessageInput): Promise<MessageDto>;
-    previewDelete(input: ItemRef): Promise<HouseholdChangePreview<MessageDto>>;
-    delete(input: ItemRef): Promise<{ deleted: true; id: string }>;
+    previewDelete(input: MessageRef): Promise<HouseholdChangePreview<MessageDto>>;
+    /** A repeating message goes with all its repeats. */
+    delete(input: MessageRef): Promise<{ deleted: true; id: string }>;
   };
 }
 
@@ -1191,6 +1410,12 @@ export function householdApi(timeZone: string, run: Run, runRead: Run, runCommit
     return project(record);
   };
 
+  const changeReward = async (plan: ChangePlan<RewardResource[], RewardDto>): Promise<RewardDto> => {
+    const record = (await commitChange(plan)).find((r) => String(r.id) === plan.id);
+    if (!record) throw writeError("not_found", "It is not there any more. Read rewards.list() again.");
+    return (await named([record], REWARDS, toReward))[0]!;
+  };
+
   return {
     lists: {
       previewCreate: list.preview,
@@ -1232,23 +1457,29 @@ export function householdApi(timeZone: string, run: Run, runRead: Run, runCommit
       ...(removal(planDeleteChore) as Pick<HouseholdApi["chores"], "previewDelete" | "delete">),
     },
     rewards: {
-      list: () =>
+      list: (options) =>
         run(async () => {
-          const [rewards, names] = await Promise.all([getRewards(), allNames()]);
+          const raw = obj(options ?? {}, "rewards.list");
+          noUnknown(raw, new Set(["redeemedSince"]));
+          const since = raw.redeemedSince === undefined ? undefined : isoWithOffset(zonedToEpoch(realDate(raw.redeemedSince, "redeemedSince"), "00:00", timeZone), timeZone);
+          const [rewards, names] = await Promise.all([getRewards({ redeemedAtMin: since }), allNames()]);
           return rewards.map((r) => toReward(r, names));
         }),
-      balances: () =>
-        run(async () => {
-          const [rows, names] = await Promise.all([getRewardPoints(), allNames()]);
-          return rows.flatMap((row) => {
-            const a = attributesOf(row);
-            if (a.category_id === undefined || a.category_id === null) return [];
-            const id = String(a.category_id);
-            return [{ profileId: id, profile: names.get(id) ?? null, balance: num(a.current_point_balance), lifetime: num(a.lifetime_points_earned) }];
-          });
-        }),
+      balances: () => run(readBalances),
       previewCreate: reward.preview,
       create: (input) => runCommit(async () => named(await reward.commit(input), REWARDS, toReward)),
+      previewUpdate: (input) => runRead(async () => (await planUpdateReward(input)).preview),
+      update: (input) => runCommit(async () => changeReward(await asRead(() => planUpdateReward(input)))),
+      previewRedeem: (input) => runRead(async () => (await planRedeemReward(input)).preview),
+      redeem: (input) => runCommit(async () => changeReward(await asRead(() => planRedeemReward(input)))),
+      previewUnredeem: (input) => runRead(async () => (await planUnredeemReward(input)).preview),
+      unredeem: (input) => runCommit(async () => changeReward(await asRead(() => planUnredeemReward(input)))),
+      previewAdjustStars: (input) => runRead(async () => (await planAdjustStars(input)).preview),
+      adjustStars: (input) =>
+        runCommit(async () => {
+          const plan = await asRead(() => planAdjustStars(input));
+          return (await commitChange(plan)).find((b) => b.profileId === plan.id)!;
+        }),
       ...removal(planDeleteReward),
     },
     taskBox: {

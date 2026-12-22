@@ -106,6 +106,16 @@ export function zonedToEpoch(date: string, time: string, timeZone: string): numb
   return guess;
 }
 
+/** Epoch ms for "YYYY-MM-DDTHH:MM" in a zone, or null when it is malformed or that wall-clock time does not exist there. */
+export function wallTime(value: string, timeZone: string): number | null {
+  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})$/.exec(value.trim());
+  if (!m) return null;
+  const epoch = zonedToEpoch(m[1]!, `${m[2]}:${m[3]}`, timeZone);
+  if (Number.isNaN(epoch)) return null;
+  const p = toLocalParts(epoch, timeZone);
+  return dateInZone(epoch, timeZone) === m[1] && p.hour === Number(m[2]) && p.minute === Number(m[3]) ? epoch : null;
+}
+
 /** YYYY-MM-DD of an instant in a zone. */
 export function dateInZone(epochMs: number, timeZone: string): string {
   const p = toLocalParts(epochMs, timeZone);
