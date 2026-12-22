@@ -17,7 +17,7 @@
  * Reads, plus calendar event writes (experimental): create, update and delete, each as a preview
  * and a commit with identical arguments that share one check (src/lib-writes.ts); meals likewise
  * (src/lib-meal-writes.ts); and subscribed feeds: add, remove, set whose they are (src/lib-feeds.ts).
- * Chores, rewards, the Task Box and messages are in src/lib-household.ts, on the same contract.
+ * Chores, lists, rewards, the Task Box and messages are in src/lib-household.ts, on the same contract.
  * List writes, label deletes, account-calendar management and login are deliberately not exported.
  *
  * Honest limit: an importer holds a live bearer token and can do whatever the token
@@ -48,7 +48,7 @@ import {
   type UpdateMealInput,
   type UpdateMealPreview,
 } from "./lib-meal-writes.js";
-import { choreNames, householdApi, toChore, type ChoreDto, type HouseholdApi } from "./lib-household.js";
+import { choreNames, householdApi, toChore, toList, toListItem, type ChoreDto, type HouseholdApi, type ListDto, type ListItemDto } from "./lib-household.js";
 import { addDays, dateInZone, toLocalParts, zonedToEpoch } from "./utils/schedule.js";
 import { redactFeedUrl } from "./utils/redact.js";
 import { parseRrule, type MealRepeat, type OtherRepeat } from "./utils/meal-repeat.js";
@@ -122,6 +122,8 @@ export type {
   ChoreDto,
   ChoreRef,
   CreateChoreInput,
+  CreateListInput,
+  CreateListItemInput,
   CreateMessageInput,
   CreateRewardInput,
   CreateRoutineInput,
@@ -130,11 +132,17 @@ export type {
   HouseholdChangePreview,
   HouseholdCreatePreview,
   ItemRef,
+  ListDto,
+  ListItemDto,
+  ListKind,
   MessageDto,
   RewardDto,
   SetChoreDoneInput,
   StarBalanceDto,
   TaskBoxItemDto,
+  UpdateChoreInput,
+  UpdateListInput,
+  UpdateListItemInput,
   UpdateMessageInput,
 } from "./lib-household.js";
 export type { SeriesInput } from "./utils/series.js";
@@ -285,20 +293,6 @@ export interface MealCategoryDto {
   name: string;
 }
 
-export interface ListDto {
-  id: string;
-  label: string;
-  kind: string;
-  color: string | null;
-}
-
-export interface ListItemDto {
-  id: string;
-  label: string;
-  done: boolean;
-  section: string | null;
-}
-
 export interface Skylight {
   calendar: {
     /** Events from `from` to `to`, both YYYY-MM-DD, both days included. */
@@ -377,7 +371,7 @@ export interface Skylight {
   lists: {
     list(): Promise<ListDto[]>;
     items(listId: string): Promise<ListItemDto[]>;
-  };
+  } & HouseholdApi["lists"];
 }
 
 // ---------------------------------------------------------------------------
@@ -754,25 +748,16 @@ export function createSkylight(options: CreateSkylightOptions): Skylight {
         run(async () => (await getMealCategories()).map((c) => ({ id: String(c.id), name: mealCategoryName(c) }))),
     },
     lists: {
+      ...household.lists,
       list: () =>
         run(async () =>
-          (await getLists()).map((l) => ({
-            id: String(l.id),
-            label: str(l.attributes.label) ?? "",
-            kind: str(l.attributes.kind) ?? "",
-            color: str(l.attributes.color),
-          }))
+          (await getLists()).map(toList)
         ),
       items: (listId) =>
         run(async () => {
           if (typeof listId !== "string" || !/^\d+$/.test(listId)) throw new Error("listId must be a numeric list id.");
           const { items } = await getListWithItems(listId);
-          return items.map((i) => ({
-            id: String(i.id),
-            label: str(i.attributes.label) ?? "",
-            done: i.attributes.status === "completed",
-            section: str(i.attributes.section),
-          }));
+          return items.map(toListItem);
         }),
     },
   };

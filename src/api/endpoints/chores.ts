@@ -1,11 +1,10 @@
 import { getClient } from "../client.js";
 import type {
   ChoresResponse,
-  ChoreResponse,
   ChoreResource,
   CategoryResource,
-  UpdateChoreRequest,
 } from "../types.js";
+import { addDays } from "../../utils/schedule.js";
 
 /**
  * A chore is done when Skylight says so. The live API reports `complete` (seen on a
@@ -14,6 +13,11 @@ import type {
  */
 export function isChoreDone(status: string | null | undefined): boolean {
   return status === "complete" || status === "completed";
+}
+
+/** Skipped for the day: neither done nor still to do. */
+export function isChoreSkipped(status: string | null | undefined): boolean {
+  return status === "skipped";
 }
 
 export interface GetChoresOptions {
@@ -61,32 +65,36 @@ export interface CreateChoreOptions {
   summary: string;
   start: string;
   startTime?: string;
-  /** Profile (category) ids. The API requires at least one: without it Skylight answers 422 "Category is required." */
-  categoryIds: string[];
+  /** Profile (category) ids, at least one, or "up_for_grabs" for a chore anyone can take. Skylight answers 422 "Category is required." to neither. */
+  assign: string[] | "up_for_grabs";
+  description?: string;
   rewardPoints?: number;
   emojiIcon?: string;
+  /** From buildChoreRepeat. Left out: a one-off chore. */
+  repeat?: ChoreRepeat;
 }
 
 /**
- * Create a one-off chore: `POST /chores/create_multiple` with a flat body (captured from the web app,
- * success case). Skylight returns an array, one chore per profile; the first is returned here.
- * Recurrence is not sent: only the routine shape has been captured.
+ * Create a chore: `POST /chores/create_multiple` with a flat body, every field captured from the web app
+ * (2026-11-08 and 2026-12-22). Skylight returns an array: one chore per profile, or one chore with no
+ * profile when it is up for grabs. Optional fields are sent only when asked for, as the app does.
  */
 export async function createChore(options: CreateChoreOptions): Promise<ChoreResource[]> {
   const client = getClient();
+  const grabs = options.assign === "up_for_grabs";
   const body: Record<string, unknown> = {
     summary: options.summary,
     start: options.start,
     start_time: options.startTime ?? null,
-    category_ids: options.categoryIds,
+    ...(grabs ? { timer_seconds: null } : { category_ids: options.assign }),
     routine: false,
-    up_for_grabs: false,
-    recurrence_set: null,
-    recurring_until: null,
+    up_for_grabs: grabs,
+    recurrence_set: options.repeat?.recurrenceSet ?? null,
+    recurring_until: options.repeat?.recurringUntil ?? null,
     renewal_interval: null,
     renewal_unit: null,
   };
-  // reward_points is verified for one-off chores (web app capture, 1 star). emoji_icon is known from the routine capture only. Both are sent only when asked for.
+  if (options.description !== undefined) body.description = options.description;
   if (options.rewardPoints !== undefined) body.reward_points = options.rewardPoints;
   if (options.emojiIcon !== undefined) body.emoji_icon = options.emojiIcon;
 
@@ -99,87 +107,88 @@ export async function createChore(options: CreateChoreOptions): Promise<ChoreRes
   return created;
 }
 
-export interface UpdateChoreOptions {
-  summary?: string;
-  start?: string;
-  startTime?: string | null;
-  status?: string;
-  recurring?: boolean;
-  recurrenceSet?: string | null;
-  categoryId?: string | null;
-  rewardPoints?: number | null;
-  emojiIcon?: string | null;
+export interface ChoreRepeat {
+  recurrenceSet: string[];
+  recurringUntil: string | null;
 }
 
 /**
- * Update an existing chore
+ * The rule for a repeating chore that is not a routine. Captured: daily with an end, and monthly on the
+ * start's day of the month with no end.
+ *
+ * `until` is the last day it can fall on. The app sends the end of that day in local time as a UTC instant
+ * (UNTIL=20261226T075959Z for Dec 25 in California), and Skylight keeps only the date, Dec 26: one day late,
+ * because its own rules count the UNTIL date as included. So the picked date itself is sent here.
  */
-export async function updateChore(
-  choreId: string,
-  options: UpdateChoreOptions
-): Promise<ChoreResource> {
-  const client = getClient();
-
-  const request: UpdateChoreRequest = {
-    data: {
-      type: "chore",
-      attributes: {},
-    },
-  };
-
-  // Map options to attributes
-  if (options.summary !== undefined) request.data.attributes.summary = options.summary;
-  if (options.start !== undefined) request.data.attributes.start = options.start;
-  if (options.startTime !== undefined) request.data.attributes.start_time = options.startTime;
-  if (options.status !== undefined) request.data.attributes.status = options.status;
-  if (options.recurring !== undefined) request.data.attributes.recurring = options.recurring;
-  if (options.recurrenceSet !== undefined) request.data.attributes.recurrence_set = options.recurrenceSet;
-  if (options.rewardPoints !== undefined) request.data.attributes.reward_points = options.rewardPoints;
-  if (options.emojiIcon !== undefined) request.data.attributes.emoji_icon = options.emojiIcon;
-
-  // Handle category relationship
-  if (options.categoryId !== undefined) {
-    if (options.categoryId === null) {
-      request.data.relationships = { category: { data: null } };
-    } else {
-      request.data.relationships = {
-        category: { data: { type: "category", id: options.categoryId } },
-      };
-    }
-  }
-
-  const response = await client.request<ChoreResponse>(
-    `/api/frames/{frameId}/chores/${choreId}`,
-    { method: "PUT", body: request }
-  );
-
-  return response.data;
+export function buildChoreRepeat(every: "daily" | "monthly", start: string, until?: string): ChoreRepeat {
+  const parts = [`FREQ=${every.toUpperCase()}`, "INTERVAL=1"];
+  if (every === "monthly") parts.push(`BYMONTHDAY=${Number(start.slice(8, 10))}`);
+  if (until !== undefined) parts.push(`UNTIL=${until.replaceAll("-", "")}T235959Z`);
+  return { recurrenceSet: [`RRULE:${parts.join(";")}`], recurringUntil: until === undefined ? null : `${until}T23:59:59.999Z` };
 }
 
-/**
- * Delete a chore
- */
-export async function deleteChore(choreId: string): Promise<void> {
-  const client = getClient();
-  await client.request(`/api/frames/{frameId}/chores/${choreId}`, {
-    method: "DELETE",
-  });
-}
-
-/** A recurring-chore occurrence id: `{series id}-{YYYY-MM-DD}-{HHMM}`. */
-const OCCURRENCE_ID = /^(\d+)-(\d{4}-\d{2}-\d{2})-(\d{2})(\d{2})$/;
+/** `{series id}-{YYYY-MM-DD}` for one day of a repeating chore, with `-{HHMM}` after it for a routine. */
+const OCCURRENCE_ID = /^(\d+)-(\d{4}-\d{2}-\d{2})(?:-(\d{2})(\d{2}))?$/;
 
 export interface ChoreOccurrence {
   seriesId: string;
   instanceDate: string;
-  instanceTime: string;
+  /** Routines only. */
+  instanceTime: string | null;
 }
 
-/** Split an occurrence id from get_chores into the pieces the completions endpoint wants. Null for any other id (one-off chores, junk). */
+/**
+ * Split an occurrence id into its pieces. Null for any other id.
+ *
+ * Null does NOT mean one-off: a repeating chore's first day carries the plain series id (seen live
+ * 2026-12-22). Only the chore itself says whether it repeats: use `choreInstance` on a fresh read.
+ */
 export function parseOccurrenceId(id: string): ChoreOccurrence | null {
   const m = OCCURRENCE_ID.exec(id);
   if (!m) return null;
-  return { seriesId: m[1], instanceDate: m[2], instanceTime: `${m[3]}:${m[4]}` };
+  return { seriesId: m[1]!, instanceDate: m[2]!, instanceTime: m[3] ? `${m[3]}:${m[4]}` : null };
+}
+
+/** One day of a chore, as the write endpoints need it. */
+export interface ChoreInstance {
+  id: string;
+  seriesId: string;
+  date: string;
+  time: string | null;
+  /** Repeats, routines included. */
+  recurring: boolean;
+  routine: boolean;
+}
+
+export function choreInstance(chore: ChoreResource): ChoreInstance {
+  const id = String(chore.id);
+  const occurrence = parseOccurrenceId(id);
+  const a = chore.attributes;
+  const routine = a.routine === true;
+  return {
+    id,
+    seriesId: occurrence?.seriesId ?? id,
+    date: occurrence?.instanceDate ?? a.start,
+    time: occurrence?.instanceTime ?? null,
+    // Any sign of repeating counts, so a delete can only err towards asking for a scope.
+    recurring: a.recurring === true || routine || occurrence !== null || (a.recurrence_set?.length ?? 0) > 0,
+    routine,
+  };
+}
+
+/**
+ * The chore as it is now, or undefined. An occurrence id names its own day. A plain id does not, so without
+ * `date` this looks from a month back to two months ahead.
+ */
+export async function findChore(id: string, today: string, date?: string): Promise<ChoreResource | undefined> {
+  const day = parseOccurrenceId(id)?.instanceDate ?? date;
+  const { chores } = await getChores({
+    after: day ?? addDays(today, -31),
+    before: day ?? addDays(today, 62),
+    includeLate: false,
+    includeUpForGrabs: true,
+  });
+  return chores.find((c) => String(c.id) === id);
 }
 
 export interface CompletionResult {
@@ -193,24 +202,24 @@ export interface CompletionResult {
 }
 
 /**
- * Mark one occurrence of a recurring chore (routine) complete or pending.
- * Verified live: the series id goes in the path, the occurrence date/time in the body.
+ * Mark one day of a chore done, not done or skipped: `PUT /chores/{series id}/completions`. A one-off chore
+ * sends no instance fields, a repeating one its date, a routine its date and time (all captured).
+ * `completed_on` is the day the app is showing, which for a chore dated ahead is the chore's own day.
  */
-export async function completeChoreOccurrence(
-  occurrence: ChoreOccurrence,
-  complete: boolean,
-  completedOn: string
-): Promise<CompletionResult> {
+export async function setChoreStatus(chore: ChoreInstance, status: "complete" | "pending" | "skipped", today: string): Promise<CompletionResult> {
   const client = getClient();
-  const body: Record<string, unknown> = complete
-    ? { status: "complete", instance_date: occurrence.instanceDate, instance_time: occurrence.instanceTime, completed_on: completedOn }
-    : { status: "pending", instance_date: occurrence.instanceDate, instance_time: occurrence.instanceTime };
+  const body: Record<string, unknown> = { status };
+  if (chore.recurring) {
+    body.instance_date = chore.date;
+    if (chore.time !== null) body.instance_time = chore.time;
+  }
+  if (status !== "pending") body.completed_on = chore.date > today ? chore.date : today;
 
   const res = await client.request<{
     data?: { attributes?: { summary?: string; status?: string } };
     meta?: { reward_points?: { current_point_balance?: number; lifetime_points_earned?: number } };
     included?: Array<{ type?: string; attributes?: { current_streak?: number; longest_streak?: number } }>;
-  }>(`/api/frames/{frameId}/chores/${occurrence.seriesId}/completions`, { method: "PUT", body });
+  }>(`/api/frames/{frameId}/chores/${chore.seriesId}/completions`, { method: "PUT", body });
 
   const tracker = res.included?.find((i) => i.type === "habit_tracker");
   return {
@@ -223,17 +232,19 @@ export async function completeChoreOccurrence(
   };
 }
 
-export type DeleteScope = "future" | "all";
+export type DeleteScope = "one" | "future" | "all";
 
 /**
- * Delete a recurring chore or routine. The app sends `DELETE /chores/{occurrence id}?apply_to=future|all`
- * (captured live; 200 with an empty body). "future" is "this and future tasks", "all" is the whole series.
+ * Delete a chore. A repeating one needs a scope, sent as `?apply_to=`: "one" (captured on a repeating chore
+ * that is not a routine), "future" is "this and future tasks" and "all" the whole series. It is required here
+ * by the instance rather than by the caller, so a repeating chore can never be deleted without one.
  */
-export async function deleteChoreOccurrence(occurrenceId: string, scope: DeleteScope): Promise<void> {
+export async function deleteChore(chore: ChoreInstance, scope?: DeleteScope): Promise<void> {
+  if (chore.recurring !== (scope !== undefined)) throw new Error(chore.recurring ? "A repeating chore needs a scope to delete." : "A one-off chore takes no scope.");
   const client = getClient();
-  await client.request(`/api/frames/{frameId}/chores/${occurrenceId}`, {
+  await client.request(`/api/frames/{frameId}/chores/${chore.id}`, {
     method: "DELETE",
-    params: { apply_to: scope },
+    ...(scope ? { params: { apply_to: scope } } : {}),
   });
 }
 
@@ -250,34 +261,44 @@ export function buildWeeklyRule(days: readonly WeekDay[], timeOfDay: TimeOfDay):
   return `RRULE:FREQ=WEEKLY;INTERVAL=1;WKST=SU;BYHOUR=${TIME_OF_DAY_HOUR[timeOfDay]};BYDAY=${ordered.join(",")}`;
 }
 
+export interface ChoreChanges {
+  summary?: string;
+  /** One-off chores only. */
+  start?: string;
+  rewardPoints?: number;
+  /** Routines only. */
+  recurrenceSet?: string[];
+}
+
 export interface ChoreEditResult {
-  /** Skylight re-keys a chore on every edit: this is the id to use from now on. */
+  /** The id to use from now on: a one-off keeps its id, a repeating chore gets a new series from the edited day on. */
   newId: string | null;
   summary: string | null;
+  start: string | null;
+  rewardPoints: number | null;
   recurrenceSet: string[] | null;
 }
 
 /**
- * Edit a recurring chore or routine. The web app sends a flat body (not JSON:API) to
- * `PUT /chores/{occurrence id}`; both a rename (`{summary}`) and a schedule change
- * (`{recurrence_set}`) were captured live, and each returned a new series id.
+ * Edit a chore: `PUT /chores/{id as listed}` with a flat body holding only what changes. Captured: title, stars
+ * and date on a one-off; stars on a repeating chore; title and weekly schedule on a routine. Editing a repeating
+ * chore ends the old series the day before and starts a new one, so earlier days keep their old values.
  */
-export async function updateChoreOccurrence(
-  occurrenceId: string,
-  changes: { summary?: string; recurrenceSet?: string[] }
-): Promise<ChoreEditResult> {
+export async function updateChore(choreId: string, changes: ChoreChanges): Promise<ChoreEditResult> {
   const client = getClient();
   const body: Record<string, unknown> = {};
   if (changes.summary !== undefined) body.summary = changes.summary;
+  if (changes.rewardPoints !== undefined) body.reward_points = changes.rewardPoints;
+  if (changes.start !== undefined) body.start = changes.start;
   if (changes.recurrenceSet !== undefined) body.recurrence_set = changes.recurrenceSet;
-  const res = await client.request<{ data?: { id?: string; attributes?: { summary?: string; recurrence_set?: string[] } } }>(
-    `/api/frames/{frameId}/chores/${occurrenceId}`,
-    { method: "PUT", body }
-  );
+  const res = await client.request<{ data?: Partial<ChoreResource> }>(`/api/frames/{frameId}/chores/${choreId}`, { method: "PUT", body });
+  const a: Partial<ChoreResource["attributes"]> = res.data?.attributes ?? {};
   return {
-    newId: res.data?.id ?? null,
-    summary: res.data?.attributes?.summary ?? null,
-    recurrenceSet: res.data?.attributes?.recurrence_set ?? null,
+    newId: res.data?.id === undefined ? null : String(res.data.id),
+    summary: a.summary ?? null,
+    start: a.start ?? null,
+    rewardPoints: a.reward_points ?? null,
+    recurrenceSet: a.recurrence_set ?? null,
   };
 }
 

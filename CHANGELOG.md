@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Built from a web app capture of lists and chores (2026-12-22). None of it has been run live by these tools or the library yet.
+
+### Fixed
+- **Deleting a repeating chore could go out without a scope.** Skylight uses three id forms: `{series}-{date}-{HHMM}` for a routine, `{series}-{date}` for a repeating chore that is not a routine, and a plain number for that chore's first day. Only the first was recognised, so the other two were treated as one-off chores by `delete_chore` (and by the library's `chores.delete` in 1.35.0, never published). What Skylight does with such a request is unknown. The chore is now read first and its own `recurring` field decides; an id that cannot be found is refused.
+- `create_list`, `update_list`, `create_list_item`, `update_list_item` and `update_chore` on a one-off sent a JSON:API wrapper, the format Skylight's other writes ignore or reject. They now send the app's flat bodies. List updates start from the current list, so a rename keeps the color, the hidden setting and the default-grocery flag.
+- `update_list` and `delete_list` by name need the exact name. Before, "Grocer" could delete the first list containing it. Adding an item still accepts part of a name, but prefers an exact match.
+- Skipped chores no longer show as pending or overdue.
+
+### Added
+- `create_chore`: `upForGrabs`, `description`, `emojiIcon`, and `repeat` `daily` or `monthly` with `repeatUntil`. The app's own end date is stored one day late in time zones behind UTC; this sends the day you asked for.
+- `complete_chore` works on one-off and plain repeating chores, not only routines.
+- `skip_chore`: skip one day of a repeating chore. Preview first; also hosted.
+- `update_chore` changes stars and title on repeating chores and routines. `delete_chore` takes scope `one`. Chore tools take `choreDate` for chores outside the usual window (a month back to two months ahead).
+- `update_list_item` moves an item to a section with the app's own request.
+- Library: `chores.update`, `chores.skip`, `lists.create`, `lists.update`, `lists.createItem`, `lists.updateItem`, each a preview/commit pair. `chores.create` takes `upForGrabs`, `description` and `repeat`; `chores.setDone` works on every kind of chore; `chores.delete` takes scope `one`. Chores carry `skipped`, `description` and `emoji`; lists and items carry `version`.
+
+### Removed
+- `update_chore` refuses `time` and `assignee` instead of sending a request Skylight does not read. Neither has been captured.
+
 ## [1.35.0] - 2026-12-22
 
 ### Added

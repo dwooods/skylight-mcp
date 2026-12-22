@@ -15,11 +15,13 @@ type Call = { method: string; path: string; query: string; body: any };
 const SECRET = "SKYLIGHT-SAYS-person.one@example.com";
 
 let calls: Call[];
-let db: { chores: Rec[]; rewards: Rec[]; items: Rec[]; nudges: Rec[]; categories: Rec[] };
+let db: { lists: Rec[]; listItems: Record<string, Rec[]>; chores: Rec[]; rewards: Rec[]; items: Rec[]; nudges: Rec[]; categories: Rec[] };
 /** What happens to the next writes: "ok", a status, "lost" (written, then the connection drops), "dropped" (never written) or "ignored" (accepted, not stored). */
 let mode: "ok" | number | "lost" | "dropped" | "ignored";
 let nextId: number;
 let failReads: string | null;
+/** Set to make Skylight store another last day than the one sent. */
+let storedEnd: string | null;
 let sky: Skylight;
 
 const cat = (id: string) => ({ category: { data: { type: "category", id } } });
@@ -39,26 +41,68 @@ const nudge = (id: string, over: Record<string, unknown> = {}, rel: Record<strin
 function apply(method: string, path: string, query: URLSearchParams, body: any): unknown {
   const id = () => String(nextId++);
   if (method === "POST" && path === "/chores/create_multiple") {
-    const made = body.category_ids.map((c: string) => chore(id(), { summary: body.summary, start: body.start, start_time: body.start_time, routine: body.routine, reward_points: body.reward_points ?? null, recurring: Boolean(body.recurrence_set) }, c));
+    const made = (body.up_for_grabs ? [null] : body.category_ids).map((c: string | null) => chore(id(), { up_for_grabs: body.up_for_grabs, description: body.description ?? null, emoji_icon: body.emoji_icon ?? null, recurring_until: storedEnd ?? body.recurring_until?.slice(0, 10) ?? null, summary: body.summary, start: body.start, start_time: body.start_time, routine: body.routine, reward_points: body.reward_points ?? null, recurring: Boolean(body.recurrence_set) }, c));
     for (const m of made) {
       if (!body.recurrence_set) db.chores.push(m);
+      // As seen live: a repeating chore that is no routine has the plain series id on its first day, then {series}-{day}.
+      else if (!body.routine) db.chores.push(m, { ...m, id: `${m.id}-2037-03-03`, attributes: { ...m.attributes, start: "2037-03-03" } });
       // A series is listed by occurrence, latest first here, to prove the earliest is picked.
       else for (const day of ["2037-03-06", "2037-03-04"]) db.chores.push({ ...m, id: `${m.id}-${day}-0600`, attributes: { ...m.attributes, start: day } });
     }
     return { data: made };
   }
   if (method === "PUT" && path.endsWith("/completions")) {
-    const occ = `${path.split("/")[2]}-${body.instance_date}-${body.instance_time.replace(":", "")}`;
-    const c = db.chores.find((x) => x.id === occ)!;
+    const series = path.split("/")[2]!;
+    const c = db.chores.find((x) => x.id.split("-")[0] === series && (body.instance_date === undefined ? !x.attributes.recurring : x.attributes.start === body.instance_date))!;
     c.attributes.status = body.status;
     return { data: c };
+  }
+  if (method === "PUT" && path.startsWith("/chores/")) {
+    const target = db.chores.find((x) => x.id === path.split("/")[2])!;
+    const { start: _s, ...rest } = body;
+    if (!target.attributes.recurring) {
+      Object.assign(target.attributes, body);
+      return { data: target };
+    }
+    // As captured: the old series ends the day before, a new one starts here with the plain new id.
+    const series = target.id.split("-")[0];
+    const fresh = id();
+    db.chores = db.chores.map((c) => (c.id.split("-")[0] === series && c.attributes.start >= target.attributes.start ? { ...c, id: c === target ? fresh : `${fresh}-${c.attributes.start}`, attributes: { ...c.attributes, ...rest } } : c));
+    return { data: { id: fresh, type: "chore", attributes: { ...target.attributes, ...rest } } };
+  }
+  if (method === "POST" && path === "/lists") {
+    const made = { id: id(), type: "list", attributes: { ...body } };
+    db.lists.push(made);
+    db.listItems[made.id] = [];
+    return { data: made };
+  }
+  if (method === "PUT" && /^\/lists\/\d+$/.test(path)) {
+    const l = db.lists.find((x) => x.id === path.split("/")[2])!;
+    l.attributes = { ...body };
+    return { data: l };
+  }
+  if (path.includes("/list_items")) {
+    const items = db.listItems[path.split("/")[2]!]!;
+    if (method === "POST") {
+      const made = { id: id(), type: "list_item", attributes: { status: "pending", ...body } };
+      items.push(made);
+      return { data: made };
+    }
+    if (path.endsWith("/bulk_update_section")) {
+      for (const i of items) if (body.item_ids.includes(i.id)) i.attributes.section = body.section;
+      return { data: db.lists[0], meta: { sections: [body.section] } };
+    }
+    const i = items.find((x) => x.id === path.split("/")[4])!;
+    i.attributes = { ...body };
+    return { data: i };
   }
   if (method === "DELETE" && path.startsWith("/chores/")) {
     const target = path.split("/")[2]!;
     const [series, ...rest] = target.split("-");
     const day = rest.slice(0, 3).join("-");
     const scope = query.get("apply_to");
-    db.chores = db.chores.filter((c) => (scope === null ? c.id !== target : c.id.split("-")[0] !== series || (scope === "future" && c.attributes.start < day)));
+    if (scope === null && db.chores.find((c) => c.id === target)?.attributes.recurring) throw new Error("a repeating chore was deleted without a scope");
+    db.chores = db.chores.filter((c) => (scope === null || scope === "one" ? c.id !== target : c.id.split("-")[0] !== series || (scope === "future" && c.attributes.start < day)));
     return {};
   }
   if (method === "POST" && path === "/rewards") {
@@ -96,6 +140,8 @@ function apply(method: string, path: string, query: URLSearchParams, body: any):
 
 function read(path: string, q: URLSearchParams): unknown {
   if (path === "/chores") return { data: db.chores.filter((c) => c.attributes.start >= q.get("after")! && c.attributes.start <= q.get("before")!), included: db.categories };
+  if (path === "/lists") return { data: db.lists };
+  if (/^\/lists\/\d+$/.test(path)) return { data: db.lists.find((l) => l.id === path.split("/")[2]), included: db.listItems[path.split("/")[2]!] };
   if (path === "/categories") return { data: db.categories };
   if (path === "/rewards") return { data: db.rewards };
   if (path === "/reward_points") return [{ category_id: 11, current_point_balance: 12, lifetime_points_earned: 40 }, { category_id: 13, current_point_balance: 0, lifetime_points_earned: 0 }];
@@ -111,8 +157,11 @@ beforeEach(() => {
   mode = "ok";
   nextId = 900;
   failReads = null;
+  storedEnd = null;
   const profile = (id: string, label: string, linked = true): Rec => ({ id, type: "category", attributes: { label, color: "#fff", linked_to_profile: linked } });
   db = {
+    lists: [{ id: "5", type: "list", attributes: { label: "Groceries", color: "#2178af", kind: "shopping", hide_on_device: true, draft: false, default_grocery_list: true } }],
+    listItems: { "5": [{ id: "51", type: "list_item", attributes: { label: "Milk", status: "pending", section: "Dairy" } }] },
     chores: [chore("7"), chore("8-2037-03-02-0600", { summary: "Teeth", routine: true, reward_points: 1 }), chore("8-2037-03-03-0600", { summary: "Teeth", routine: true, reward_points: 1, start: "2037-03-03" })],
     rewards: [{ id: "21", type: "reward", attributes: { name: "Movie night", point_value: 50, respawn_on_redemption: true }, relationships: cat("11") }],
     items: [{ id: "31", type: "task_box_item", attributes: { summary: "Feed the cat", emoji_icon: "🐈", routine: false, reward_points: null } }],
@@ -159,12 +208,24 @@ async function fail(fn: () => Promise<unknown>): Promise<{ name: string; code: s
 }
 const day = "2037-03-02";
 const teeth = async () => (await sky.chores.list({ date: day })).find((c) => c.title === "Teeth")!;
+const ref = async (id: string, date = day) => {
+  const c = (await sky.chores.list({ date })).find((x) => x.id === id)!;
+  return { id, date, version: c.version };
+};
 const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" });
+
+// Lists say "label" where everything else says "title".
+const asLabel = ({ title, ...rest }: any): any => ({ ...rest, label: title });
+const titled = <T extends { label: string }>(made: T) => ({ ...made, title: made.label });
 
 /** Every create, with valid input, so one test covers what all of them must do. */
 const creates: Array<[string, (s: Skylight, input: any) => Promise<unknown>, (s: Skylight, input: any) => Promise<unknown>, Record<string, unknown>]> = [
   ["chores.create", (s, i) => s.chores.previewCreate(i), (s, i) => s.chores.create(i), { title: "Sweep", date: day, profileIds: ["11"] }],
+  ["chores.create, up for grabs", (s, i) => s.chores.previewCreate(i), (s, i) => s.chores.create(i), { title: "Rake", date: day, upForGrabs: true }],
+  ["chores.create, repeating", (s, i) => s.chores.previewCreate(i), (s, i) => s.chores.create(i), { title: "Water", date: day, profileIds: ["11"], repeat: { every: "day", until: "2037-03-05" } }],
   ["chores.createRoutine", (s, i) => s.chores.previewCreateRoutine(i), (s, i) => s.chores.createRoutine(i), { title: "Stretch", date: day, profileIds: ["11"], days: ["WE", "FR"], timeOfDay: "morning" }],
+  ["lists.create", (s, i) => s.lists.previewCreate(asLabel(i)), async (s, i) => titled(await s.lists.create(asLabel(i))), { title: "Packing", kind: "to_do" }],
+  ["lists.createItem", (s, i) => s.lists.previewCreateItem(asLabel(i)), async (s, i) => titled(await s.lists.createItem(asLabel(i))), { listId: "5", title: "Eggs" }],
   ["rewards.create", (s, i) => s.rewards.previewCreate(i), (s, i) => s.rewards.create(i), { title: "Ice cream", points: 20, profileIds: ["11"] }],
   ["taskBox.create", (s, i) => s.taskBox.previewCreate(i), (s, i) => s.taskBox.create(i), { title: "Water plants" }],
   ["messages.create", (s, i) => s.messages.previewCreate(i), (s, i) => s.messages.create(i), { text: "Shoes on" }],
@@ -343,7 +404,8 @@ describe("library deletes", () => {
     expect((await fail(() => sky.chores.delete(ref))).code).toBe("scope_required");
     const one = (await sky.chores.list({ date: day })).find((c) => c.id === "7")!;
     expect((await fail(() => sky.chores.delete({ id: "7", date: day, version: one.version, scope: "all" }))).code).toBe("scope_not_allowed");
-    expect((await fail(() => sky.chores.delete({ ...ref, scope: "one" } as any))).code).toBe("bad_input");
+    expect((await fail(() => sky.chores.delete({ ...ref, scope: "one" }))).code).toBe("scope_not_allowed");
+    expect((await fail(() => sky.chores.delete({ ...ref, scope: "some" } as any))).code).toBe("bad_input");
     expect(writes()).toEqual([]);
     expect((await sky.chores.previewDelete({ ...ref, scope: "all" })).effect).toMatch(/past and future.*streak/);
     await sky.chores.delete({ ...ref, scope: "future" });
@@ -359,7 +421,7 @@ describe("chores.setDone", () => {
     expect(await sky.chores.previewSetDone({ ...ref, done: true })).toMatchObject({ action: "update", changes: true });
     const done = await sky.chores.setDone({ ...ref, done: true });
     expect(done).toMatchObject({ id: t.id, done: true });
-    expect(writes()[0]).toMatchObject({ path: "/chores/8/completions", body: { status: "complete", instance_date: day, instance_time: "06:00", completed_on: today() } });
+    expect(writes()[0]).toMatchObject({ path: "/chores/8/completions", body: { status: "complete", instance_date: day, instance_time: "06:00", completed_on: day } });
     expect((await sky.chores.list({ date: "2037-03-03" }))[0]!.done).toBe(false);
     // The version moved with the state, so a second screen's tap on the old copy is refused.
     expect((await fail(() => sky.chores.setDone({ ...ref, done: false }))).code).toBe("stale");
@@ -367,11 +429,30 @@ describe("chores.setDone", () => {
     expect(writes()[1]!.body).toEqual({ status: "pending", instance_date: day, instance_time: "06:00" });
   });
 
-  it("writes nothing when it is already so, and refuses a one-off chore", async () => {
+  it("writes nothing when it is already so", async () => {
     const t = await teeth();
     expect(await sky.chores.setDone({ id: t.id, date: day, version: t.version, done: false })).toMatchObject({ done: false });
-    const one = (await sky.chores.list({ date: day })).find((c) => c.id === "7")!;
-    expect((await fail(() => sky.chores.setDone({ id: "7", date: day, version: one.version, done: true }))).code).toBe("unsupported");
+    expect(writes()).toEqual([]);
+  });
+
+  it("a one-off chore sends no instance fields, and a chore dated ahead is completed on its own day", async () => {
+    const one = await ref("7");
+    const done = await sky.chores.setDone({ ...one, done: true });
+    expect(writes()[0]).toMatchObject({ path: "/chores/7/completions" });
+    expect(writes()[0]!.body).toEqual({ status: "complete", completed_on: day });
+    await sky.chores.setDone({ ...one, version: done.version, done: false });
+    expect(writes()[1]!.body).toEqual({ status: "pending" });
+  });
+
+  it("an overdue chore is completed today, not on the day it was due", async () => {
+    db.chores = [chore("7", { start: "2020-01-02" })];
+    await sky.chores.setDone({ ...(await ref("7", "2020-01-02")), done: true });
+    expect(writes()[0]!.body.completed_on).toBe(today());
+  });
+
+  it("refuses an Up for Grabs chore and a skipped day", async () => {
+    db.chores = [chore("7", { up_for_grabs: true }, null), chore("60", { recurring: true, status: "skipped" })];
+    for (const id of ["7", "60"]) for (const done of [true, false]) expect((await fail(async () => sky.chores.setDone({ ...(await ref(id)), done }))).code).toBe("unsupported");
     expect(writes()).toEqual([]);
   });
 
@@ -379,6 +460,184 @@ describe("chores.setDone", () => {
     const t = await teeth();
     mode = "ignored";
     expect((await fail(() => sky.chores.setDone({ id: t.id, date: day, version: t.version, done: true }))).code).toBe("not_confirmed");
+  });
+});
+
+/**
+ * A repeating chore that is not a routine. Its ids are a plain number on the first day and {series}-{day} after
+ * (seen live 2026-12-22), so nothing may be decided from the id's shape.
+ */
+describe("repeating chores that are not routines", () => {
+  const next = "2037-03-03";
+  beforeEach(() => {
+    db.chores = [chore("60", { summary: "Water", recurring: true }), chore("60-2037-03-03", { summary: "Water", start: next }), chore("7")];
+  });
+
+  it("the first day's plain id still counts as repeating: no scope, no delete", async () => {
+    expect((await sky.chores.list({ date: day })).find((c) => c.id === "60")).toMatchObject({ recurring: true, date: day });
+    for (const r of [await ref("60"), await ref("60-2037-03-03", next)]) {
+      expect((await fail(() => sky.chores.previewDelete(r))).code).toBe("scope_required");
+      expect((await fail(() => sky.chores.delete(r))).code).toBe("scope_required");
+    }
+    expect(writes()).toEqual([]);
+  });
+
+  it.each([["one", 1], ["future", 0], ["all", 0]] as const)("scope %s is sent and leaves the right days", async (scope, left) => {
+    await sky.chores.delete({ ...(await ref("60")), scope });
+    expect(writes()).toMatchObject([{ method: "DELETE", path: "/chores/60", query: `?apply_to=${scope}` }]);
+    expect(db.chores.filter((c) => c.id.startsWith("60"))).toHaveLength(left);
+  });
+
+  it("setDone and skip send the day without a time", async () => {
+    await sky.chores.setDone({ ...(await ref("60-2037-03-03", next)), done: true });
+    expect(writes()[0]).toMatchObject({ path: "/chores/60/completions" });
+    expect(writes()[0]!.body).toEqual({ status: "complete", instance_date: next, completed_on: next });
+    const r = await ref("60");
+    expect(await sky.chores.previewSkip(r)).toMatchObject({ changes: true, effect: expect.stringContaining("no stars") });
+    expect(await sky.chores.skip(r)).toMatchObject({ id: "60", status: "skipped", skipped: true, done: false });
+    expect(writes()[1]!.body).toEqual({ status: "skipped", instance_date: day, completed_on: day });
+    // A day skipped elsewhere makes the old copy stale, and a second skip writes nothing.
+    expect((await fail(() => sky.chores.skip(r))).code).toBe("stale");
+    await sky.chores.skip(await ref("60"));
+    expect(writes()).toHaveLength(2);
+  });
+
+  it("skip refuses a routine, a one-off and a day already done", async () => {
+    db.chores.push(chore("8-2037-03-02-0600", { routine: true }), chore("61", { recurring: true, status: "complete" }));
+    for (const id of ["8-2037-03-02-0600", "7", "61"]) expect((await fail(async () => sky.chores.skip(await ref(id)))).code).toBe("unsupported");
+    expect(writes()).toEqual([]);
+  });
+
+  it("an update sends only what changes, returns the new id, and leaves earlier days alone", async () => {
+    const r = await ref("60-2037-03-03", next);
+    expect((await sky.chores.previewUpdate({ ...r, points: 3 })).effect).toMatch(/every later one.*new id/);
+    const changed = await sky.chores.update({ ...r, title: "Water", points: 3 });
+    expect(writes()).toMatchObject([{ method: "PUT", path: "/chores/60-2037-03-03" }]);
+    expect(writes()[0]!.body).toEqual({ reward_points: 3 });
+    expect(changed).toMatchObject({ id: "900", date: next, points: 3, recurring: true });
+    expect((await sky.chores.list({ date: day })).find((c) => c.id === "60")!.points).toBe(2);
+  });
+
+  it("an update whose answer is lost is recognised by its new series, never by another chore", async () => {
+    mode = "lost";
+    expect(await sky.chores.update({ ...(await ref("60")), points: 3 })).toMatchObject({ id: "900", points: 3 });
+    db.chores = [chore("60", { summary: "Water", recurring: true }), chore("70", { summary: "Water", recurring: true, reward_points: 3 })];
+    mode = "dropped";
+    expect((await fail(async () => sky.chores.update({ ...(await ref("60")), points: 3 }))).code).toBe("outcome_unknown");
+  });
+});
+
+describe("chores.update on a one-off, and chores.create's new shapes", () => {
+  it("sends the changed fields flat, follows the chore to its new day, and keeps its id", async () => {
+    const moved = await sky.chores.update({ ...(await ref("7")), title: "Pans", points: 3, newDate: "2037-03-09" });
+    expect(writes()).toMatchObject([{ method: "PUT", path: "/chores/7" }]);
+    expect(writes()[0]!.body).toEqual({ summary: "Pans", reward_points: 3, start: "2037-03-09" });
+    expect(moved).toMatchObject({ id: "7", title: "Pans", points: 3, date: "2037-03-09" });
+  });
+
+  it("writes nothing when nothing differs, and refuses no change, a moved series, and an accepted change that does not show", async () => {
+    await sky.chores.update({ ...(await ref("7")), title: "Dishes", points: 2, newDate: day });
+    expect((await fail(async () => sky.chores.update(await ref("7")))).code).toBe("bad_input");
+    expect((await fail(async () => sky.chores.update({ ...(await ref("8-2037-03-02-0600")), newDate: "2037-03-09" }))).code).toBe("unsupported");
+    expect(writes()).toEqual([]);
+    mode = "ignored";
+    expect((await fail(async () => sky.chores.update({ ...(await ref("7")), points: 9 }))).code).toBe("not_confirmed");
+  });
+
+  it("Up for Grabs goes without category_ids; notes and emoji are stored", async () => {
+    const [c] = await sky.chores.create({ title: "Rake", date: day, upForGrabs: true, description: "Front yard", emoji: "🍂" });
+    expect(writes()[0]!.body).toMatchObject({ up_for_grabs: true, timer_seconds: null, description: "Front yard", emoji_icon: "🍂" });
+    expect(writes()[0]!.body).not.toHaveProperty("category_ids");
+    expect(c).toMatchObject({ upForGrabs: true, profile: null, description: "Front yard", emoji: "🍂", recurring: false });
+  });
+
+  it("daily and monthly repeats send the captured rules, ending on the day asked for", async () => {
+    const [c] = await sky.chores.create({ title: "Water", date: day, profileIds: ["11"], repeat: { every: "day", until: "2037-03-05" } });
+    expect(writes()[0]!.body).toMatchObject({ routine: false, recurrence_set: ["RRULE:FREQ=DAILY;INTERVAL=1;UNTIL=20370305T235959Z"], recurring_until: "2037-03-05T23:59:59.999Z" });
+    expect(c).toMatchObject({ id: "900", recurring: true, routine: false });
+    await sky.chores.create({ title: "Filter", date: day, profileIds: ["11"], repeat: { every: "month" } });
+    expect(writes()[1]!.body).toMatchObject({ recurrence_set: ["RRULE:FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=2"], recurring_until: null });
+  });
+
+  it("a last day stored a day late is not_confirmed, not success", async () => {
+    storedEnd = "2037-03-06";
+    expect((await fail(() => sky.chores.create({ title: "Water", date: day, profileIds: ["11"], repeat: { every: "day", until: "2037-03-05" } }))).code).toBe("not_confirmed");
+  });
+
+  it("refuses mixed or unproven shapes before any write", async () => {
+    const c = { title: "x", date: day };
+    for (const [input, code] of [
+      [{ ...c }, "bad_input"],
+      [{ ...c, profileIds: ["11"], upForGrabs: true }, "bad_input"],
+      [{ ...c, upForGrabs: true, repeat: { every: "day" } }, "unsupported"],
+      [{ ...c, profileIds: ["11"], repeat: { every: "week" } }, "invalid_repeat"],
+      [{ ...c, profileIds: ["11"], repeat: { every: "day", until: "2037-03-01" } }, "invalid_repeat"],
+      [{ ...c, profileIds: ["11"], description: "a\u0007b" }, "bad_input"],
+    ] as Array<[any, string]>) expect((await fail(() => sky.chores.create(input))).code).toBe(code);
+    expect(writes()).toEqual([]);
+  });
+});
+
+describe("lists", () => {
+  const list = async () => (await sky.lists.list())[0]!;
+  const item = async () => (await sky.lists.items("5"))[0]!;
+
+  it("creates send the app's flat bodies", async () => {
+    await sky.lists.create({ label: "Packing", kind: "to_do" });
+    await sky.lists.createItem({ listId: "5", label: "Eggs" });
+    expect(writes().map((c) => [c.method, c.path, c.body])).toEqual([
+      ["POST", "/lists", { label: "Packing", color: "#00526d", kind: "to_do", default_grocery_list: false, hide_on_device: false, draft: false }],
+      ["POST", "/lists/5/list_items", { label: "Eggs", section: null }],
+    ]);
+  });
+
+  it("an update sends the whole form, so renaming never unhides a list or drops it as the default", async () => {
+    const l = await list();
+    expect(await sky.lists.update({ id: l.id, version: l.version, label: "Food" })).toMatchObject({ id: "5", label: "Food", kind: "shopping" });
+    expect(writes()[0]).toMatchObject({ method: "PUT", path: "/lists/5" });
+    expect(writes()[0]!.body).toEqual({ label: "Food", color: "#2178af", kind: "shopping", hide_on_device: true, draft: false, default_grocery_list: true });
+    expect((await fail(() => sky.lists.update({ id: l.id, version: l.version, label: "Other" }))).code).toBe("stale");
+  });
+
+  it("checking off keeps the text and section; a move uses the app's own request", async () => {
+    let i = await item();
+    i = await sky.lists.updateItem({ listId: "5", id: i.id, version: i.version, done: true });
+    expect(i).toMatchObject({ done: true, label: "Milk", section: "Dairy" });
+    expect(writes()[0]).toMatchObject({ method: "PUT", path: "/lists/5/list_items/51" });
+    expect(writes()[0]!.body).toEqual({ label: "Milk", status: "completed", section: "Dairy" });
+    i = await sky.lists.updateItem({ listId: "5", id: i.id, version: i.version, section: "Fridge" });
+    expect(i.section).toBe("Fridge");
+    expect(writes()[1]).toMatchObject({ method: "PUT", path: "/lists/5/list_items/bulk_update_section", body: { item_ids: ["51"], section: "Fridge" } });
+  });
+
+  it("writes nothing when nothing differs; refuses stale, missing, mixed and malformed input", async () => {
+    const l = await list();
+    const i = await item();
+    const at = { listId: "5", id: i.id, version: i.version };
+    await sky.lists.update({ id: l.id, version: l.version, color: "#2178AF" });
+    await sky.lists.updateItem({ ...at, label: "Milk", done: false });
+    for (const [run, code] of [
+      [() => sky.lists.updateItem({ ...at, version: "0", done: true }), "stale"],
+      [() => sky.lists.updateItem({ ...at, id: "404", done: true }), "not_found"],
+      [() => sky.lists.updateItem({ ...at, listId: "404", done: true }), "not_found"],
+      [() => sky.lists.createItem({ listId: "404", label: "x" }), "not_found"],
+      [() => sky.lists.updateItem({ ...at, done: true, section: "Fridge" }), "bad_input"],
+      [() => sky.lists.updateItem(at), "bad_input"],
+      [() => sky.lists.update({ id: l.id, version: l.version }), "bad_input"],
+      [() => sky.lists.create({ label: "x", kind: "other" } as any), "bad_input"],
+      [() => sky.lists.create({ label: "x", kind: "to_do", color: "red" }), "bad_input"],
+      [() => sky.lists.createItem({ listId: "5/../6", label: "x" }), "bad_input"],
+      [() => sky.lists.createItem({ listId: "5", label: "a\nb" }), "bad_input"],
+    ] as Array<[() => Promise<unknown>, string]>) expect((await fail(run)).code).toBe(code);
+    expect(writes()).toEqual([]);
+  });
+
+  it("accepted but not stored is not_confirmed", async () => {
+    const l = await list();
+    const i = await item();
+    mode = "ignored";
+    expect((await fail(() => sky.lists.update({ id: l.id, version: l.version, label: "Food" }))).code).toBe("not_confirmed");
+    expect((await fail(() => sky.lists.updateItem({ listId: "5", id: i.id, version: i.version, done: true }))).code).toBe("not_confirmed");
   });
 });
 

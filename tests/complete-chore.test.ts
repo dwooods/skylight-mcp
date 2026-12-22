@@ -27,7 +27,7 @@ async function call(name: string, args: Record<string, unknown>): Promise<{ text
 
 interface Seen { url: string; method: string; body: unknown }
 
-function stub(): Seen[] {
+function stub(status = "pending"): Seen[] {
   const seen: Seen[] = [];
   vi.stubGlobal(
     "fetch",
@@ -43,6 +43,10 @@ function stub(): Seen[] {
           }),
           { status: 200 }
         );
+      }
+      if (u.includes("/chores?")) {
+        const c = (id: string, over: Record<string, unknown> = {}) => ({ id, type: "chore", attributes: { summary: "Brush teeth", status, start: "2026-11-03", recurring: true, routine: false, ...over } });
+        return new Response(JSON.stringify({ data: [c("100-2026-11-03-0600", { routine: true }), c("200", { recurring: false }), c("300", { recurring: false, up_for_grabs: true }), c("400", { status: "skipped" })] }), { status: 200 });
       }
       if (u.includes("/reward_points")) {
         return new Response(JSON.stringify([{ category_id: 1, lifetime_points_earned: 12, current_point_balance: 7 }, { category_id: 2, lifetime_points_earned: 0, current_point_balance: 0 }, { category_id: 99, lifetime_points_earned: 3, current_point_balance: 1 }]), { status: 200 });
@@ -62,9 +66,10 @@ afterEach(() => {
 });
 
 describe("parseOccurrenceId", () => {
-  it("splits an occurrence id and rejects anything else", () => {
+  it("splits both occurrence id forms and rejects anything else", () => {
+    expect(parseOccurrenceId("100-2026-11-03")).toEqual({ seriesId: "100", instanceDate: "2026-11-03", instanceTime: null });
     expect(parseOccurrenceId("100-2026-11-03-0600")).toEqual({ seriesId: "100", instanceDate: "2026-11-03", instanceTime: "06:00" });
-    for (const bad of ["100", "abc-2026-11-03-0600", "100-2026-11-03", "../100-2026-11-03-0600", "100-2026-11-03-0600/x"]) {
+    for (const bad of ["100", "abc-2026-11-03-0600", "100-2026-11-03-06", "../100-2026-11-03-0600", "100-2026-11-03-0600/x"]) {
       expect(parseOccurrenceId(bad)).toBeNull();
     }
   });
@@ -90,16 +95,24 @@ describe("complete_chore", () => {
   });
 
   it("complete: false sends pending without completed_on", async () => {
-    const seen = stub();
+    const seen = stub("complete");
     await call("complete_chore", { choreId: "100-2026-11-03-0600", complete: false, confirm: true });
     const put = seen.find((s) => s.url.includes("/completions"))!;
     expect(put.body).toEqual({ status: "pending", instance_date: "2026-11-03", instance_time: "06:00" });
   });
 
-  it("refuses ids it cannot parse, even with confirm, and sends nothing", async () => {
+  it("a one-off chore sends no instance fields", async () => {
     const seen = stub();
-    const r = await call("complete_chore", { choreId: "100", confirm: true });
-    expect(r.isError).toBe(true);
+    await call("complete_chore", { choreId: "200", confirm: true });
+    const put = seen.find((s) => s.method === "PUT")!;
+    expect(put.url).toContain("/chores/200/completions");
+    expect(Object.keys(put.body as object).sort()).toEqual(["completed_on", "status"]);
+  });
+
+  it("refuses an unknown id, an Up for Grabs chore and a skipped day, even with confirm, and sends nothing when it is already so", async () => {
+    const seen = stub();
+    for (const choreId of ["404", "300", "400"]) expect((await call("complete_chore", { choreId, confirm: true })).isError).toBe(true);
+    expect((await call("complete_chore", { choreId: "200", complete: false, confirm: true })).text).toContain("already");
     expect(seen.filter((s) => s.method !== "GET")).toEqual([]);
   });
 

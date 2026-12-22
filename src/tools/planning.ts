@@ -16,7 +16,7 @@ import { checkMealText } from "../utils/meal-text.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { resolveProfileIds } from "../api/endpoints/categories.js";
 import { getCalendarEvents } from "../api/endpoints/calendar.js";
-import { getChores, isChoreDone } from "../api/endpoints/chores.js";
+import { getChores, isChoreDone, isChoreSkipped } from "../api/endpoints/chores.js";
 import { getListWithItems, getLists } from "../api/endpoints/lists.js";
 import {
   addRecipeToGroceryList,
@@ -138,8 +138,8 @@ Parameters:
           const a = chore.attributes;
           const catId = chore.relationships?.category?.data?.id;
           const who = catId ? assignee.get(catId) : a.up_for_grabs ? "up for grabs" : undefined;
-          const line = `${isChoreDone(a.status) ? "[x]" : "[ ]"} ${a.summary}${a.routine ? " [routine]" : ""}${who ? ` (${who})` : ""}${a.start_time ? ` at ${a.start_time}` : ""}${a.reward_points ? `, ${a.reward_points} pts` : ""} [chore ID: ${chore.id}]`;
-          if (a.start < start && !isChoreDone(a.status)) late.push(`${line}, due ${formatDay(a.start)}`);
+          const line = `${isChoreDone(a.status) ? "[x]" : isChoreSkipped(a.status) ? "[skipped]" : "[ ]"} ${a.summary}${a.routine ? " [routine]" : ""}${who ? ` (${who})` : ""}${a.start_time ? ` at ${a.start_time}` : ""}${a.reward_points ? `, ${a.reward_points} pts` : ""} [chore ID: ${chore.id}]`;
+          if (a.start < start && !isChoreDone(a.status) && !isChoreSkipped(a.status)) late.push(`${line}, due ${formatDay(a.start)}`);
           else choresByDay.get(a.start)?.push(line);
         }
 

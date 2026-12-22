@@ -100,6 +100,27 @@ describe("create_chore", () => {
     expect(writes(seen)).toHaveLength(0);
   });
 
+  it("sends Up for Grabs, notes, emoji and repeats as the app does", async () => {
+    const seen = stub();
+    await call("create_chore", { summary: "Dishes", date: "2026-11-09", upForGrabs: true, description: "All of them", emojiIcon: "🍽️" });
+    expect(writes(seen)[0].body).toMatchObject({ up_for_grabs: true, timer_seconds: null, description: "All of them", emoji_icon: "🍽️" });
+    expect(writes(seen)[0].body).not.toHaveProperty("category_ids");
+    const r = await call("create_chore", { summary: "Dishes", date: "2026-11-09", assignee: "Jordan", repeat: "daily", repeatUntil: "2026-11-12" });
+    expect(writes(seen)[1].body).toMatchObject({ recurrence_set: ["RRULE:FREQ=DAILY;INTERVAL=1;UNTIL=20261112T235959Z"], recurring_until: "2026-11-12T23:59:59.999Z", category_ids: ["7"] });
+    // The stub answers with a one-off, so the reply must not claim a repeat.
+    expect(r.text).toContain("Warning");
+    await call("create_chore", { summary: "Dishes", date: "2026-11-09", assignee: "Jordan", repeat: "monthly" });
+    expect(writes(seen)[2].body).toMatchObject({ recurrence_set: ["RRULE:FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=9"], recurring_until: null });
+  });
+
+  it("refuses combinations that were never captured, and writes nothing", async () => {
+    const seen = stub();
+    for (const args of [{ assignee: "Jordan", upForGrabs: true }, { upForGrabs: true, repeat: "daily" }, { assignee: "Jordan", repeatUntil: "2026-11-12" }, { assignee: "Jordan", repeat: "daily", repeatUntil: "2026-11-08" }, { assignee: "Jordan", repeat: "weekly" }]) {
+      expect((await call("create_chore", { summary: "Dishes", date: "2026-11-09", ...args })).isError).toBe(true);
+    }
+    expect(writes(seen)).toEqual([]);
+  });
+
   it("refuses the removed recurrence arguments instead of quietly making a one-off chore", async () => {
     const seen = stub();
     const r = await call("create_chore", { summary: "Dishes", date: "2026-11-09", assignee: "Jordan", recurring: true, recurrencePattern: "daily" });
