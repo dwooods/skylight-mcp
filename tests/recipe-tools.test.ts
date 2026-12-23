@@ -38,7 +38,7 @@ const stored = (id: string, form: { summary: string; description: string; meal_c
 beforeEach(() => {
   writes = [];
   requests = 0;
-  groceryDraftPolicy.delayMs = 0;
+  groceryDraftPolicy.delayMs = groceryDraftPolicy.retryDelayMs = 0;
   status = ["processing", "ready_for_draft_review"];
   text = "water\nsalt";
   vi.stubGlobal("fetch", vi.fn(async (u: string, init?: RequestInit) => {
@@ -130,11 +130,20 @@ describe("recipe tools", () => {
     status = ["queued"];
     expect((await add({})).text).toContain("still reading");
     status = ["processing", "no_results"];
-    expect((await add({})).text).toContain("found no ingredients this time");
+    expect((await add({})).text).toContain("found no ingredients");
     expect((await add({ draftId: "77/../9" })).isError).toBe(true);
     text = "";
     expect((await add({ draftId: undefined })).text).toContain("no text");
     expect(writes).toEqual([]);
+  });
+
+  it("asks Skylight a second time when it finds nothing, and only then", async () => {
+    status = ["no_results", "ready_for_draft_review"];
+    expect((await call("add_recipe_to_grocery_list", { recipeId: "8" })).text).toContain("milk");
+    expect(writes).toEqual([START, START]);
+    status = ["no_results"];
+    expect((await call("add_recipe_to_grocery_list", { recipeId: "8", confirm: true })).text).toContain("found no ingredients");
+    expect(writes).toEqual([START, START, START, START]);
   });
 
   it("a recipe ID that is not a number never reaches a URL", async () => {

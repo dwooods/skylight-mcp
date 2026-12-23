@@ -3,7 +3,7 @@
 //   node scripts/library-recipes-live-check.mjs              saves, edits and deletes one recipe
 //   node scripts/library-recipes-live-check.mjs --groceries  also puts one item on the grocery list, which SHOWS ON THE DISPLAY for a few seconds
 //
-// The recipe is titled "Live check, delete me" and is gone by the end. Nothing that was there before is changed.
+// The recipe is titled "Beans and rice (live check, delete me)" and is gone by the end. Nothing that was there before is changed.
 // --groceries leaves a few unapproved items behind in Skylight, on no list, as the app does when you uncheck an item.
 // It also prints what Skylight answered while it read the recipe: request, HTTP status, job status and item counts.
 // Uses the stored sign-in (macOS Keychain) and the settings file written by `init`.
@@ -15,7 +15,7 @@ import { readConfigFile } from "../dist/config-file.js";
 const cfg = await readConfigFile();
 if (!cfg) { console.error("No settings file. Run `skylight-mcp init` first."); process.exit(2); }
 const sky = createSkylight({ frameId: cfg.frameId, timezone: cfg.timezone, credential: defaultCredentialStore() });
-const TITLE = "Live check, delete me";
+const TITLE = "Beans and rice (live check, delete me)";
 
 // Follows the grocery draft's requests. Prints statuses and counts, never an id or a name.
 const realFetch = globalThis.fetch;
@@ -64,7 +64,9 @@ if (process.argv.includes("--groceries")) {
   await step("groceries", async () => {
     let [r] = await mine();
     r = await sky.meals.updateRecipe({ id: r.id, version: r.version, description: "2 cans black beans\n1 cup white rice" });
-    const p = await sky.meals.previewRecipeGroceries({ id: r.id, version: r.version });
+    const p = await sky.meals.previewRecipeGroceries({ id: r.id, version: r.version }).catch((e) => { if (e.code === "no_items") return null; throw e; });
+    // Skylight does this now and then (see CHANGELOG 1.38.0). It is Skylight's answer, not a fault here, so it does not fail the check.
+    if (!p) return console.log("info Skylight found no ingredients in two tries, so adding to the grocery list was NOT checked");
     const had = (await sky.lists.items(p.list.id)).length;
     check(p.items.length === 2, `Skylight picked two items from two lines (got ${p.items.length})`);
     const rows = await sky.meals.addRecipeGroceries({ draftId: p.draftId, version: p.version, itemIds: [p.items[0].id] });
@@ -72,7 +74,6 @@ if (process.argv.includes("--groceries")) {
     check(rows.length === 1 && (await sky.lists.items(p.list.id)).length === had + 1, "meals.addRecipeGroceries added the chosen item only");
     const again = await code(sky.meals.addRecipeGroceries({ draftId: p.draftId, version: p.version, itemIds: [p.items[0].id] }));
     check(again === "stale" || again === "not_found", `adding it a second time is refused (got ${again})`);
-    // Last on purpose: asked again within seconds of a "nothing found", Skylight has found nothing in real food too.
     r = await sky.meals.updateRecipe({ id: r.id, version: r.version, description: "zztest beans\nzztest rice" });
     const madeUp = await sky.meals.previewRecipeGroceries({ id: r.id, version: r.version }).then((p) => `${p.items.length} items`, (e) => e.code);
     check(madeUp === "no_items", `a recipe with no food in it is no_items (got ${madeUp})`);
