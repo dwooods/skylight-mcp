@@ -63,9 +63,8 @@ await step("recipe", async () => {
 if (process.argv.includes("--groceries")) {
   await step("groceries", async () => {
     let [r] = await mine();
-    // Whether Skylight picks anything out of made-up words is not known, so this line only reports.
     const madeUp = await sky.meals.previewRecipeGroceries({ id: r.id, version: r.version }).then((p) => `${p.items.length} items`, (e) => e.code);
-    console.log(`info made-up ingredients gave: ${madeUp}`);
+    check(madeUp === "no_items", `a recipe with no food in it is no_items (got ${madeUp})`);
     r = await sky.meals.updateRecipe({ id: r.id, version: r.version, description: "2 cans black beans\n1 cup white rice" });
     const p = await sky.meals.previewRecipeGroceries({ id: r.id, version: r.version });
     const had = (await sky.lists.items(p.list.id)).length;

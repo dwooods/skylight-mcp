@@ -167,7 +167,7 @@ export async function deleteRecipe(recipeId: string): Promise<void> {
 /** How long to wait for Skylight to read a recipe's ingredients. It took about a second when captured. */
 export const groceryDraftPolicy = { checks: 20, delayMs: 1000, emptyChecks: 3 };
 /** The statuses seen once Skylight has finished reading. Any other one, known or not, means keep waiting. */
-const DRAFT_READY = new Set(["ready_for_draft_review", "partially_approved", "approved"]);
+const DRAFT_READY = new Set(["ready_for_draft_review", "partially_approved", "approved", "no_results"]);
 
 /**
  * The grocery items Skylight read from a recipe's text. They wait as drafts: a list does not show them
@@ -175,7 +175,7 @@ const DRAFT_READY = new Set(["ready_for_draft_review", "partially_approved", "ap
  */
 export interface GroceryDraft {
   id: string;
-  /** `processing`, `ready_for_draft_review`, `partially_approved` and `approved` have been seen. */
+  /** Seen: `processing`, `ready_for_draft_review`, `partially_approved`, `approved`, and `no_results` when it found no ingredients. */
   status: string | null;
   /** False while Skylight is still working on it; `items` is empty then. */
   ready: boolean;
@@ -216,8 +216,9 @@ export async function readGroceryDraft(draftId: string): Promise<GroceryDraft> {
   const ready = isReady(intent);
   const listId = intent.data?.relationships?.list?.data?.id;
   const readItems = async () => (await getClient().get<{ data?: ListItemResource[] }>(`${path}/created_list_items`)).data ?? [];
-  let items = ready ? await readItems() : [];
-  for (let i = 1; i < groceryDraftPolicy.emptyChecks && ready && items.length === 0; i++) {
+  const hasItems = ready && status !== "no_results";
+  let items = hasItems ? await readItems() : [];
+  for (let i = 1; i < groceryDraftPolicy.emptyChecks && hasItems && items.length === 0; i++) {
     await pause();
     items = await readItems();
   }

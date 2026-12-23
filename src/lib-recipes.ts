@@ -238,11 +238,11 @@ const GROCERIES = "lists.items()";
 async function readGroceries(draftId: string): Promise<{ preview: RecipeGroceriesPreview; waiting: Set<string> }> {
   const draft = await readGroceryDraft(draftId);
   if (!draft.ready) throw writeError("draft_not_ready", "Skylight is still reading the recipe. Nothing is on the grocery list. Ask for the preview again in a minute.");
+  const waiting = waitingItems(draft);
+  if (waiting.length === 0) throw writeError("no_items", "No picked item is waiting: Skylight found no ingredients in the recipe, or they were all added already. Nothing was added.");
   if (draft.listId === null || !ID.test(draft.listId)) throw writeError("unsupported", "Skylight did not say which list the items go to. Nothing is on the grocery list.");
   const { list, items } = await getListWithItems(draft.listId);
   const open = new Set(items.filter((i) => i.attributes.status !== "completed").map((i) => i.attributes.label.trim().toLowerCase()));
-  const waiting = waitingItems(draft);
-  if (waiting.length === 0) throw writeError("no_items", "No picked item is waiting: Skylight found no ingredients in the recipe, or they were all added already. Nothing was added.");
   const parts = JSON.stringify([draftId, draft.listId, waiting.map((i) => [String(i.id), i.attributes.label, i.attributes.section ?? null]).sort()]);
   const label = list.attributes.label;
   return {
