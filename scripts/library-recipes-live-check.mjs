@@ -63,8 +63,6 @@ await step("recipe", async () => {
 if (process.argv.includes("--groceries")) {
   await step("groceries", async () => {
     let [r] = await mine();
-    const madeUp = await sky.meals.previewRecipeGroceries({ id: r.id, version: r.version }).then((p) => `${p.items.length} items`, (e) => e.code);
-    check(madeUp === "no_items", `a recipe with no food in it is no_items (got ${madeUp})`);
     r = await sky.meals.updateRecipe({ id: r.id, version: r.version, description: "2 cans black beans\n1 cup white rice" });
     const p = await sky.meals.previewRecipeGroceries({ id: r.id, version: r.version });
     const had = (await sky.lists.items(p.list.id)).length;
@@ -74,6 +72,10 @@ if (process.argv.includes("--groceries")) {
     check(rows.length === 1 && (await sky.lists.items(p.list.id)).length === had + 1, "meals.addRecipeGroceries added the chosen item only");
     const again = await code(sky.meals.addRecipeGroceries({ draftId: p.draftId, version: p.version, itemIds: [p.items[0].id] }));
     check(again === "stale" || again === "not_found", `adding it a second time is refused (got ${again})`);
+    // Last on purpose: asked again within seconds of a "nothing found", Skylight has found nothing in real food too.
+    r = await sky.meals.updateRecipe({ id: r.id, version: r.version, description: "zztest beans\nzztest rice" });
+    const madeUp = await sky.meals.previewRecipeGroceries({ id: r.id, version: r.version }).then((p) => `${p.items.length} items`, (e) => e.code);
+    check(madeUp === "no_items", `a recipe with no food in it is no_items (got ${madeUp})`);
   });
 } else console.log("info the grocery list was not touched; add --groceries to check that (one item, deleted again)");
 
