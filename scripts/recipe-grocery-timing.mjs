@@ -1,9 +1,10 @@
-// Probe, not a check: how soon after a recipe is saved or edited does Skylight find its ingredients?
-// Run from the clone after `npm run build`:  node scripts/recipe-grocery-timing.mjs   (about a minute)
+// Probe, not a check: when does Skylight fail to find a recipe's ingredients?
+// Run from the clone after `npm run build`:  node scripts/recipe-grocery-timing.mjs   (one to two minutes)
 //
-// Saves three recipes titled "Timing test ..." and deletes them at the end. Nothing goes on the grocery list:
-// it only asks Skylight what it would add. Each ask leaves its picked items behind as drafts no list shows.
-// Prints timings, statuses and the test's own ingredient words, so the output is safe to paste.
+// Saves 15 recipes titled "Timing test ..." in five ways, asks for the ingredients of each, and deletes them all.
+// Every recipe ends with the same two real ingredients, so every answer should be "found".
+// Nothing goes on the grocery list: it only asks what Skylight would add. The picked items stay behind as drafts no list shows.
+// Prints results and timings only, so the output is safe to paste.
 import { createSkylight } from "../dist/lib.js";
 import { defaultCredentialStore } from "../dist/api/credential-store.js";
 import { readConfigFile } from "../dist/config-file.js";
@@ -11,43 +12,50 @@ import { readConfigFile } from "../dist/config-file.js";
 const cfg = await readConfigFile();
 if (!cfg) { console.error("No settings file. Run `skylight-mcp init` first."); process.exit(2); }
 const sky = createSkylight({ frameId: cfg.frameId, timezone: cfg.timezone, credential: defaultCredentialStore() });
-const TITLES = ["A", "B", "C"].map((x) => `Timing test ${x}, delete me`);
-const mine = async () => (await sky.meals.recipes()).filter((r) => TITLES.includes(r.title));
+const PREFIX = "Timing test ";
+const mine = async () => (await sky.meals.recipes()).filter((r) => r.title?.startsWith(PREFIX) && r.title.endsWith(", delete me"));
 const wait = (s) => new Promise((resolve) => setTimeout(resolve, s * 1000));
+const FOOD = "2 cans black beans\n1 cup white rice";
+const RUNS = 3;
 
-const [category] = await sky.meals.categories();
-if (!category) { console.error("Needs Skylight Plus."); process.exit(2); }
+const [one, two] = await sky.meals.categories();
+if (!two) { console.error("Needs Skylight Plus and two meal categories."); process.exit(2); }
 if ((await mine()).length) { console.error('Recipes titled "Timing test ..." are already there. Delete them in the Skylight app first. Nothing was written.'); process.exit(1); }
 
-const save = (i, description) => sky.meals.createRecipe({ title: TITLES[i], category: category.id, description });
-/** Ask what Skylight would add, `after` seconds from `since`, until `good` or the times run out. */
-async function ask(name, recipe, since, times, good) {
-  for (const after of times) {
-    await wait(Math.max(0, after - (Date.now() - since) / 1000));
-    const asked = ((Date.now() - since) / 1000).toFixed(1);
-    const got = await sky.meals.previewRecipeGroceries({ id: recipe.id, version: recipe.version }).then((p) => p.items.map((i) => i.label), (e) => e.code ?? "error");
-    console.log(`${name}, asked ${asked}s after: ${Array.isArray(got) ? got.join(" + ") : got}`);
-    if (Array.isArray(got) && good(got.join(" ").toLowerCase())) return;
-  }
-}
+const edit = (r, change) => sky.meals.updateRecipe({ id: r.id, version: r.version, ...change });
+const withText = (title) => sky.meals.createRecipe({ title, category: one.id, description: FOOD });
+const empty = (title) => sky.meals.createRecipe({ title, category: one.id });
+const likeTheCheck = async (title) => {
+  let r = await edit(await empty(title), { description: "zztest beans\nzztest rice" });
+  r = await edit(r, { category: two.id });
+  return edit(r, { description: FOOD });
+};
+const WAYS = [
+  ["A saved with ingredients             ", withText, 0],
+  ["B saved empty, then ingredients added", async (t) => edit(await empty(t), { description: FOOD }), 0],
+  ["C saved, then moved to another meal  ", async (t) => edit(await withText(t), { category: two.id }), 0],
+  ["D same steps as the live check       ", likeTheCheck, 0],
+  ["E same as D, then 15 s wait          ", likeTheCheck, 15],
+];
+const ask = async (r) => {
+  const t = Date.now();
+  const got = await sky.meals.previewRecipeGroceries({ id: r.id, version: r.version }).then((p) => (p.items.length === 2 ? "found" : `${p.items.length} items`), (e) => e?.code ?? "error");
+  return `${got} (${((Date.now() - t) / 1000).toFixed(1)}s)`;
+};
 
-const results = await Promise.allSettled([
-  (async () => {
-    let r = await save(0, "2 cans black beans\n1 cup white rice");
-    await ask("A  new recipe, asked at once", r, Date.now(), [0, 4, 8, 12, 20, 30], (t) => t.includes("beans"));
-    r = await sky.meals.updateRecipe({ id: r.id, version: r.version, description: "3 large eggs\n1 loaf sourdough bread" });
-    await ask("A2 edited to eggs and bread ", r, Date.now(), [0, 4, 8, 12, 20, 30], (t) => t.includes("egg"));
-  })(),
-  (async () => {
-    const r = await save(1, "2 cans black beans\n1 cup white rice");
-    await ask("B  new recipe, left alone   ", r, Date.now(), [12], () => true);
-  })(),
-  (async () => {
-    const r = await save(2, "zztest beans\nzztest rice");
-    await ask("C  made-up words, left alone", r, Date.now(), [20], () => true);
-  })(),
-]);
-for (const r of results) if (r.status === "rejected") console.log(`FAILED ${r.reason?.name ?? "Error"} ${r.reason?.code ?? ""}`);
+await Promise.all(WAYS.map(async ([name, make, pause], w) => {
+  const line = [];
+  for (let n = 1; n <= RUNS; n++) {
+    try {
+      const r = await make(`${PREFIX}${"ABCDE"[w]}${n}, delete me`);
+      await wait(pause);
+      let got = await ask(r);
+      if (!got.startsWith("found")) { await wait(10); got += ` then, 10 s later, ${await ask(r)}`; }
+      line.push(got);
+    } catch (e) { line.push(`FAILED ${e?.code ?? e?.name ?? "error"}`); }
+  }
+  console.log(`${name}: ${line.join(" | ")}`);
+}));
 
 for (const r of await mine()) await sky.meals.deleteRecipe({ id: r.id, version: r.version }).catch((e) => console.log(`could not delete "${r.title}": ${e?.code ?? "error"}`));
 const left = (await mine()).length;
