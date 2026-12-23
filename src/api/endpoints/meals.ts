@@ -175,7 +175,8 @@ const DRAFT_READY = new Set(["ready_for_draft_review", "partially_approved", "ap
  */
 export interface GroceryDraft {
   id: string;
-  /** Seen: `processing`, `ready_for_draft_review`, `partially_approved`, `approved`, and `no_results` when it found no ingredients. */
+  /** Seen: `processing`, `ready_for_draft_review`, `partially_approved`, `approved`, and `no_results`, final, when it found no ingredients.
+   * Seen once for a recipe that had some, asked again seconds after a `no_results` for its earlier text. */
   status: string | null;
   /** False while Skylight is still working on it; `items` is empty then. */
   ready: boolean;
