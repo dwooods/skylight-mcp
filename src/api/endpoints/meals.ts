@@ -165,7 +165,9 @@ export async function deleteRecipe(recipeId: string): Promise<void> {
 }
 
 /** How long to wait for Skylight to read a recipe's ingredients. It took about a second when captured. */
-export const groceryDraftPolicy = { checks: 20, delayMs: 1000 };
+export const groceryDraftPolicy = { checks: 20, delayMs: 1000, emptyChecks: 3 };
+/** The statuses seen once Skylight has finished reading. Any other one, known or not, means keep waiting. */
+const DRAFT_READY = new Set(["ready_for_draft_review", "partially_approved", "approved"]);
 
 /**
  * The grocery items Skylight read from a recipe's text. They wait as drafts: a list does not show them
@@ -175,6 +177,8 @@ export interface GroceryDraft {
   id: string;
   /** `processing`, `ready_for_draft_review`, `partially_approved` and `approved` have been seen. */
   status: string | null;
+  /** False while Skylight is still working on it; `items` is empty then. */
+  ready: boolean;
   /** The list they go to: the household's grocery list. */
   listId: string | null;
   items: ListItemResource[];
@@ -194,19 +198,30 @@ export async function startGroceryDraft(recipeId: string): Promise<string> {
   return String(id);
 }
 
-/** Read a draft, waiting while Skylight is still working on it. The items are read only once it has finished. */
+/**
+ * Read a draft, waiting while Skylight is still working on it. The items are read only once it has finished.
+ * A finished draft with no items is read a few times more, in case the items lag the status.
+ */
 export async function readGroceryDraft(draftId: string): Promise<GroceryDraft> {
   type Intent = { data?: { attributes?: { status?: string }; relationships?: { list?: { data?: { id: string | number } | null } } } };
   const path = draftPath(draftId);
+  const pause = () => new Promise((resolve) => setTimeout(resolve, groceryDraftPolicy.delayMs));
+  const isReady = (i: Intent) => DRAFT_READY.has(i.data?.attributes?.status ?? "");
   let intent = await getClient().get<Intent>(path);
-  for (let i = 1; i < groceryDraftPolicy.checks && intent.data?.attributes?.status === "processing"; i++) {
-    await new Promise((resolve) => setTimeout(resolve, groceryDraftPolicy.delayMs));
+  for (let i = 1; i < groceryDraftPolicy.checks && !isReady(intent); i++) {
+    await pause();
     intent = await getClient().get<Intent>(path);
   }
   const status = intent.data?.attributes?.status ?? null;
+  const ready = isReady(intent);
   const listId = intent.data?.relationships?.list?.data?.id;
-  const items = status === "processing" ? [] : ((await getClient().get<{ data?: ListItemResource[] }>(`${path}/created_list_items`)).data ?? []);
-  return { id: draftId, status, listId: listId === undefined || listId === null ? null : String(listId), items };
+  const readItems = async () => (await getClient().get<{ data?: ListItemResource[] }>(`${path}/created_list_items`)).data ?? [];
+  let items = ready ? await readItems() : [];
+  for (let i = 1; i < groceryDraftPolicy.emptyChecks && ready && items.length === 0; i++) {
+    await pause();
+    items = await readItems();
+  }
+  return { id: draftId, status, ready, listId: listId === undefined || listId === null ? null : String(listId), items };
 }
 
 /** The drafted items not on the list yet. */
