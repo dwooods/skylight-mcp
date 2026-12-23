@@ -12,6 +12,7 @@
 
 import {
   approveGroceryDraft,
+  draftGroceries,
   createRecipe,
   deleteRecipe,
   getMealCategories,
@@ -22,6 +23,7 @@ import {
   startGroceryDraft,
   updateRecipe,
   waitingItems,
+  type GroceryDraft,
   type MealRecipeResource,
 } from "./api/endpoints/meals.js";
 import { getListWithItems } from "./api/endpoints/lists.js";
@@ -235,11 +237,11 @@ async function planDelete(input: unknown): Promise<ChangePlan<MealRecipeResource
 const GROCERIES = "lists.items()";
 
 /** A draft as it is now, with the list it goes to. */
-async function readGroceries(draftId: string): Promise<{ preview: RecipeGroceriesPreview; waiting: Set<string> }> {
-  const draft = await readGroceryDraft(draftId);
+async function readGroceries(draft: GroceryDraft): Promise<{ preview: RecipeGroceriesPreview; waiting: Set<string> }> {
+  const draftId = draft.id;
   if (!draft.ready) throw writeError("draft_not_ready", "Skylight is still reading the recipe. Nothing is on the grocery list. Ask for the preview again in a minute.");
   const waiting = waitingItems(draft);
-  if (waiting.length === 0) throw writeError("no_items", "No picked item is waiting: Skylight found no ingredients this time, or they were all added already. Nothing was added. If the recipe does list ingredients, ask for the preview again in half a minute.");
+  if (waiting.length === 0) throw writeError("no_items", "No picked item is waiting: Skylight found no ingredients, or they were all added already. Nothing was added. If the recipe does list ingredients, ask for the preview again.");
   if (draft.listId === null || !ID.test(draft.listId)) throw writeError("unsupported", "Skylight did not say which list the items go to. Nothing is on the grocery list.");
   const { list, items } = await getListWithItems(draft.listId);
   const open = new Set(items.filter((i) => i.attributes.status !== "completed").map((i) => i.attributes.label.trim().toLowerCase()));
@@ -263,13 +265,14 @@ async function previewGroceries(input: unknown): Promise<RecipeGroceriesPreview>
   noUnknown(raw, new Set(["id", "version"]));
   const { dto } = await find(raw);
   if (!dto.description?.trim()) throw writeError("bad_input", "The recipe has no text to take ingredients from.");
-  let draftId: string;
-  try {
-    draftId = await startGroceryDraft(dto.id);
-  } catch (error) {
-    throw mapWriteFailure(error, GROCERIES);
-  }
-  return (await readGroceries(draftId)).preview;
+  const start = async (id: string) => {
+    try {
+      return await startGroceryDraft(id);
+    } catch (error) {
+      throw mapWriteFailure(error, GROCERIES);
+    }
+  };
+  return (await readGroceries(await draftGroceries(dto.id, start))).preview;
 }
 
 async function commitGroceries(input: unknown): Promise<ListItemDto[]> {
@@ -279,7 +282,7 @@ async function commitGroceries(input: unknown): Promise<ListItemDto[]> {
     if (typeof raw.draftId !== "string" || !ID.test(raw.draftId)) throw writeError("bad_input", "draftId must be the one previewRecipeGroceries() returned.");
     const chosen = ids(raw.itemIds, "itemIds");
     if (chosen.length === 0) throw writeError("bad_input", "itemIds needs at least one item id.");
-    const { preview, waiting } = await readGroceries(raw.draftId);
+    const { preview, waiting } = await readGroceries(await readGroceryDraft(raw.draftId));
     if (preview.version !== raw.version) throw writeError("stale", "The drafted items changed since the preview. Ask for the preview again.");
     if (chosen.some((id) => !waiting.has(id))) throw writeError("bad_input", "itemIds must hold ids from the preview's items.");
     return { draftId: raw.draftId, chosen, listId: preview.list.id };

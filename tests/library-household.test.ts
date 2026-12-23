@@ -11,7 +11,7 @@ import { createSkylight, type Skylight } from "../src/lib.js";
 import { addDays } from "../src/utils/schedule.js";
 
 readBackPolicy.delayMs = 0;
-groceryDraftPolicy.delayMs = 0;
+groceryDraftPolicy.delayMs = groceryDraftPolicy.retryDelayMs = 0;
 
 type Rec = { id: string; type: string; attributes: Record<string, any>; relationships?: Record<string, any> };
 type Call = { method: string; path: string; query: string; body: any };
@@ -29,7 +29,7 @@ let storedEnd: string | null;
 /** Set to make Skylight show a new list that was asked to be hidden. */
 let showsHidden: boolean;
 /** The one grocery draft: how many reads still say "processing", and its items (never in a list read until approved). */
-let draft: { reads: number; items: Rec[]; list: string | null; busyAs?: string; emptyReads?: number; doneAs?: string };
+let draft: { reads: number; items: Rec[]; list: string | null; busyAs?: string; emptyReads?: number; doneAs?: string; missFirst?: boolean };
 /** Set to make Skylight file a new recipe under another category than the one sent. */
 let filedUnder: string | null;
 let sky: Skylight;
@@ -131,6 +131,7 @@ function apply(method: string, path: string, query: URLSearchParams, body: any):
   if (method === "POST" && path === "/meals/recipes/8/add_to_grocery_list") {
     if (body.draft !== true) throw new Error("the app asks for a draft");
     draft.items = db.recipes[0]!.attributes.description.split("\n").map((label: string) => ({ id: id(), type: "list_item", attributes: { label, status: "pending", section: "Dairy", draft: true } }));
+    if (draft.missFirst !== undefined) Object.assign(draft, { doneAs: draft.missFirst ? "no_results" : undefined, missFirst: false });
     return { data: db.recipes[0], meta: { auto_creation_intent_id: 77 } };
   }
   if (method === "POST" && path === "/auto_creation_intents/77/created_list_items/bulk_approve") {
@@ -1073,6 +1074,12 @@ describe("library recipe groceries", () => {
     expect((await preview()).items).toHaveLength(2);
     draft.reads = 1000;
     expect((await fail(preview)).code).toBe("draft_not_ready");
+  });
+
+  it("asks a second time when Skylight finds nothing the first time", async () => {
+    draft.missFirst = true;
+    expect((await preview()).items).toHaveLength(2);
+    expect(writes()).toHaveLength(2);
   });
 
   it("a recipe Skylight finds nothing in is no_items, not a missing recipe", async () => {

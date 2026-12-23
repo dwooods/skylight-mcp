@@ -165,7 +165,7 @@ export async function deleteRecipe(recipeId: string): Promise<void> {
 }
 
 /** How long to wait for Skylight to read a recipe's ingredients. It took about a second when captured. */
-export const groceryDraftPolicy = { checks: 20, delayMs: 1000, emptyChecks: 3 };
+export const groceryDraftPolicy = { checks: 20, delayMs: 1000, emptyChecks: 3, retryDelayMs: 3000 };
 /** The statuses seen once Skylight has finished reading. Any other one, known or not, means keep waiting. */
 const DRAFT_READY = new Set(["ready_for_draft_review", "partially_approved", "approved", "no_results"]);
 
@@ -176,7 +176,7 @@ const DRAFT_READY = new Set(["ready_for_draft_review", "partially_approved", "ap
 export interface GroceryDraft {
   id: string;
   /** Seen: `processing`, `ready_for_draft_review`, `partially_approved`, `approved`, and `no_results`, final, when it found no ingredients.
-   * Seen once for a recipe that had some, asked again seconds after a `no_results` for its earlier text. */
+   * Also seen, twice, for a recipe that had some; the cause is not known (see draftGroceries). */
   status: string | null;
   /** False while Skylight is still working on it; `items` is empty then. */
   ready: boolean;
@@ -224,6 +224,17 @@ export async function readGroceryDraft(draftId: string): Promise<GroceryDraft> {
     items = await readItems();
   }
   return { id: draftId, status, ready, listId: listId === undefined || listId === null ? null : String(listId), items };
+}
+
+/**
+ * Draft a recipe's groceries and read what was picked. "Nothing found" is asked once more: on 2026-12-22 Skylight
+ * said so twice for a recipe with ingredients, and 15 of 15 repeats of the same steps then found them.
+ */
+export async function draftGroceries(recipeId: string, start = startGroceryDraft): Promise<GroceryDraft> {
+  const draft = await readGroceryDraft(await start(recipeId));
+  if (draft.status !== "no_results") return draft;
+  await new Promise((resolve) => setTimeout(resolve, groceryDraftPolicy.retryDelayMs));
+  return readGroceryDraft(await start(recipeId));
 }
 
 /** The drafted items not on the list yet. */
