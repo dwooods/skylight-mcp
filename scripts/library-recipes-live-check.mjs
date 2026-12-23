@@ -4,7 +4,8 @@
 //   node scripts/library-recipes-live-check.mjs --groceries  also puts one item on the grocery list, which SHOWS ON THE DISPLAY for a few seconds
 //
 // The recipe is titled "Live check, delete me" and is gone by the end. Nothing that was there before is changed.
-// --groceries leaves one unapproved item behind in Skylight, on no list, as the app does when you uncheck an item.
+// --groceries leaves a few unapproved items behind in Skylight, on no list, as the app does when you uncheck an item.
+// It also prints what Skylight answered while it read the recipe: request, HTTP status, job status and item counts.
 // Uses the stored sign-in (macOS Keychain) and the settings file written by `init`.
 // Prints pass/fail and error codes only: no id, name or text of yours, so the output is safe to paste.
 import { createSkylight } from "../dist/lib.js";
@@ -15,6 +16,20 @@ const cfg = await readConfigFile();
 if (!cfg) { console.error("No settings file. Run `skylight-mcp init` first."); process.exit(2); }
 const sky = createSkylight({ frameId: cfg.frameId, timezone: cfg.timezone, credential: defaultCredentialStore() });
 const TITLE = "Live check, delete me";
+
+// Follows the grocery draft's requests. Prints statuses and counts, never an id or a name.
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (url, init) => {
+  const res = await realFetch(url, init);
+  const path = new URL(typeof url === "string" || url instanceof URL ? url : url.url).pathname;
+  if (/auto_creation_intents|add_to_grocery_list/.test(path)) {
+    const body = await res.clone().json().catch(() => null);
+    const step = path.split("/").pop().replace(/^\d+$/, "draft");
+    const items = Array.isArray(body?.data) ? `, ${body.data.length} items, ${body.data.filter((i) => i.attributes?.draft === true).length} waiting` : "";
+    console.log(`info   ${init?.method ?? "GET"} ${step}: HTTP ${res.status}${step === "draft" ? `, ${body?.data?.attributes?.status ?? "no status"}` : ""}${items}`);
+  }
+  return res;
+};
 
 let failures = 0;
 const check = (ok, text) => { if (!ok) failures++; console.log(`${ok ? "ok  " : "FAIL"} ${text}`); return ok; };
@@ -47,7 +62,11 @@ await step("recipe", async () => {
 
 if (process.argv.includes("--groceries")) {
   await step("groceries", async () => {
-    const [r] = await mine();
+    let [r] = await mine();
+    // Whether Skylight picks anything out of made-up words is not known, so this line only reports.
+    const madeUp = await sky.meals.previewRecipeGroceries({ id: r.id, version: r.version }).then((p) => `${p.items.length} items`, (e) => e.code);
+    console.log(`info made-up ingredients gave: ${madeUp}`);
+    r = await sky.meals.updateRecipe({ id: r.id, version: r.version, description: "2 cans black beans\n1 cup white rice" });
     const p = await sky.meals.previewRecipeGroceries({ id: r.id, version: r.version });
     const had = (await sky.lists.items(p.list.id)).length;
     check(p.items.length === 2, `Skylight picked two items from two lines (got ${p.items.length})`);

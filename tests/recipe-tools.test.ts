@@ -127,7 +127,7 @@ describe("recipe tools", () => {
     const add = (more: object) => call("add_recipe_to_grocery_list", { recipeId: "8", draftId: "77", confirm: true, ...more });
     expect((await add({ skip: ["mlik"] })).text).toContain('Nothing was added: skip names "mlik"');
     expect((await add({ skip: ["milk", "bread"] })).isError).toBe(true);
-    status = ["processing"];
+    status = ["queued"];
     expect((await add({})).text).toContain("still reading");
     expect((await add({ draftId: "77/../9" })).isError).toBe(true);
     text = "";

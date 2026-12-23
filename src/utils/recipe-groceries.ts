@@ -10,7 +10,7 @@ export async function recipeGroceries(recipeId: string, draftId?: string): Promi
     throw new Error("This recipe has no text to take ingredients from. Nothing was added.");
   }
   const draft = await readGroceryDraft(draftId ?? (await startGroceryDraft(recipeId)));
-  if (draft.status === "processing") throw new Error(`Skylight is still reading the recipe. Nothing was added. Call again in a minute with draftId: "${draft.id}".`);
+  if (!draft.ready) throw new Error(`Skylight is still reading the recipe. Nothing was added. Call again in a minute with draftId: "${draft.id}".`);
   if (!draft.listId) throw new Error("Skylight did not say which list the items go to. Nothing was added.");
   const items = waitingItems(draft);
   if (items.length === 0) throw new Error("No picked item is waiting: Skylight found no ingredients in the recipe, or they were all added already.");
