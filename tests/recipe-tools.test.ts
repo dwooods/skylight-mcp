@@ -129,6 +129,8 @@ describe("recipe tools", () => {
     expect((await add({ skip: ["milk", "bread"] })).isError).toBe(true);
     status = ["queued"];
     expect((await add({})).text).toContain("still reading");
+    status = ["processing", "no_results"];
+    expect((await add({})).text).toContain("found no ingredients");
     expect((await add({ draftId: "77/../9" })).isError).toBe(true);
     text = "";
     expect((await add({ draftId: undefined })).text).toContain("no text");

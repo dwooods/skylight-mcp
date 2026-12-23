@@ -29,7 +29,7 @@ let storedEnd: string | null;
 /** Set to make Skylight show a new list that was asked to be hidden. */
 let showsHidden: boolean;
 /** The one grocery draft: how many reads still say "processing", and its items (never in a list read until approved). */
-let draft: { reads: number; items: Rec[]; list: string | null; busyAs?: string; emptyReads?: number };
+let draft: { reads: number; items: Rec[]; list: string | null; busyAs?: string; emptyReads?: number; doneAs?: string };
 /** Set to make Skylight file a new recipe under another category than the one sent. */
 let filedUnder: string | null;
 let sky: Skylight;
@@ -226,7 +226,7 @@ function read(path: string, q: URLSearchParams): unknown {
   if (path === "/reward_points") return [{ category_id: 11, current_point_balance: stars["11"], lifetime_points_earned: 40 }, { category_id: 13, current_point_balance: 0, lifetime_points_earned: 0 }];
   if (path === "/task_box/items") return { data: db.items };
   if (path === "/nudges") return { data: db.nudges.filter((n) => Date.parse(n.attributes.deliver_at) >= Date.parse(q.get("after")!) && Date.parse(n.attributes.deliver_at) <= Date.parse(q.get("before")!)) };
-  if (path === "/auto_creation_intents/77") return { data: { id: "77", attributes: { status: draft.reads-- > 0 ? (draft.busyAs ?? "processing") : "ready_for_draft_review" }, relationships: { list: { data: draft.list && { id: draft.list, type: "list" } } } } };
+  if (path === "/auto_creation_intents/77") return { data: { id: "77", attributes: { status: draft.reads-- > 0 ? (draft.busyAs ?? "processing") : (draft.doneAs ?? "ready_for_draft_review") }, relationships: { list: { data: draft.list && { id: draft.list, type: "list" } } } } };
   if (path === "/auto_creation_intents/77/created_list_items") return { data: (draft.emptyReads ?? 0) > 0 && draft.emptyReads!-- ? [] : draft.items };
   if (path === "/meals/recipes") return { data: db.recipes };
   if (path === "/meals/recipes/8") return { data: db.recipes.find((r) => r.id === "8") };
@@ -1076,7 +1076,10 @@ describe("library recipe groceries", () => {
   });
 
   it("a recipe Skylight finds nothing in is no_items, not a missing recipe", async () => {
-    draft.emptyReads = 1000;
+    // Seen live 2026-12-22: it ends as no_results. That is an answer, not a reason to keep waiting.
+    Object.assign(draft, { doneAs: "no_results", list: null });
+    expect((await fail(preview)).code).toBe("no_items");
+    Object.assign(draft, { doneAs: undefined, list: "5", emptyReads: 1000 });
     expect((await fail(preview)).code).toBe("no_items");
     expect(await sky.lists.items("5")).toHaveLength(1);
   });

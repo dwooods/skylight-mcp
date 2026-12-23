@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.38.0] - 2026-12-22
 
-Built from two web app captures of recipes and the grocery list (2026-12-22). Saving, editing and deleting a recipe through the library passed `scripts/library-recipes-live-check.mjs` on a real frame (2026-12-22). The grocery step has not passed live yet, and the MCP tools have not been run live.
+Built from two web app captures of recipes and the grocery list (2026-12-22). The library functions passed `scripts/library-recipes-live-check.mjs --groceries` on a real frame (2026-12-22). The MCP tools have not been run live.
 
 ### Changed
 - **`add_recipe_to_grocery_list` previews first and needs `confirm: true`.** Skylight picks the items out of the recipe's text itself, and its app shows them for review before anything reaches the list. The tool now does the same: the preview names the items, marks those already on the list and returns a `draftId`; `skip` leaves items out. Before, it sent a request the app does not make, whose effect was never checked. `plan_week_meals` with `addRecipesToGroceryList` uses the app's request too, adds everything Skylight picked, and names it in the reply.
