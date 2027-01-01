@@ -2,7 +2,7 @@
  * Chores, lists, rewards, the Task Box and messages for the library entry (experimental): their DTOs and writes.
  *
  * Only requests captured from the Skylight web app, or run live by this project, are used here. Left out on
- * purpose until captured: a routine's person, undoing a skip, taking an Up for Grabs chore, editing Task Box
+ * purpose until captured: a routine's person, editing a chore that renews after it is done, editing Task Box
  * templates, per-device messages, message repeats other than weekly until a date, and editing a repeating message.
  *
  * Same contract as the other library writes (src/lib-writes.ts): a preview and a commit with identical
@@ -22,11 +22,15 @@ import {
   isChoreDone,
   isChoreSkipped,
   parseOccurrenceId,
+  renewText,
   setChoreStatus,
   updateChore,
+  weekdayPlace,
+  FIFTH_WEEKDAY,
   WEEK_DAYS,
   type ChoreChanges,
   type ChoreInstance,
+  type ChoreRepeat,
   type TimeOfDay,
   type WeekDay,
 } from "./api/endpoints/chores.js";
@@ -57,8 +61,13 @@ export interface ChoreDto {
   profile: string | null;
   upForGrabs: boolean;
   routine: boolean;
-  /** True for every day of a repeating chore, its first included. The id's shape does not tell you this. */
+  /** True for every day of a chore that repeats on a schedule, its first included. The id's shape does not tell you this. */
   recurring: boolean;
+  /**
+   * Set when the next one comes this long after the chore is done. `recurring` is false then and a delete takes no
+   * `scope`. Its id changes when it is marked done or not done: use the chore `setDone` resolves with.
+   */
+  renews: { every: number; unit: string } | null;
   points: number | null;
   /** Longer notes, exactly as stored. */
   description: string | null;
@@ -157,8 +166,11 @@ export interface CreateChoreInput {
   /**
    * Repeat it every day, every week on `date`'s weekday, or every month on `date`'s day of the month (a month
    * without that day is skipped). `until` is the last day it can fall on; left out, it never ends.
+   * `on: "weekday"`, for months only, takes `date`'s weekday and its place in the month instead: a 4th Friday
+   * gives every 4th Friday. `date` must be the 1st to 28th for it.
+   * `{ afterDays }` is the other kind: due again that many days (1 to 365) after it is marked done.
    */
-  repeat?: { every: "day" | "week" | "month"; until?: string };
+  repeat?: { every: "day" | "week"; until?: string } | { every: "month"; until?: string; on?: "date" | "weekday" } | { afterDays: number };
 }
 
 export interface CreateRoutineInput {
@@ -183,6 +195,8 @@ export interface ChoreRef {
 
 export interface SetChoreDoneInput extends ChoreRef {
   done: boolean;
+  /** Who did it, an id from `profiles.list()`. Required to mark an Up for Grabs chore done, and refused otherwise. */
+  doneBy?: string;
 }
 
 export interface DeleteChoreInput extends ChoreRef {
@@ -390,12 +404,13 @@ export function toChore(chore: ChoreResource, names: Names): ChoreDto {
     upForGrabs: a.up_for_grabs === true,
     routine: a.routine === true,
     recurring: choreInstance(chore).recurring,
+    renews: choreInstance(chore).renews,
     points: num(a.reward_points),
     description: str(a.description),
     emoji: str(a.emoji_icon),
   };
   // Built from ids, not from the person's name: a renamed profile does not make a chore stale.
-  return { ...dto, version: version(dto.id, dto.title, dto.date, dto.time, dto.done, dto.skipped, cid ? String(cid) : "", dto.upForGrabs, dto.recurring, dto.points) };
+  return { ...dto, version: version(dto.id, dto.title, dto.date, dto.time, dto.done, dto.skipped, cid ? String(cid) : "", dto.upForGrabs, dto.recurring, dto.renews ? renewText(dto.renews) : "", dto.points) };
 }
 
 export function toList(l: ListResource): ListDto {
@@ -608,7 +623,7 @@ async function planCreateChore(input: unknown): Promise<CreatePlan<ChoreResource
   const repeat = choreRepeat(raw.repeat, date);
   const who = grabs ? null : await people(raw.profileIds);
   const audience: string[] = who?.ids ?? [""];
-  const often = !repeat ? "" : `, repeating every ${repeat.every}${repeat.until ? ` until ${repeat.until}` : " with no end"}`;
+  const often = repeat?.text ?? "";
   return {
     preview: {
       action: "create",
@@ -618,7 +633,7 @@ async function planCreateChore(input: unknown): Promise<CreatePlan<ChoreResource
     },
     read: async () => (await readChores(date, date)).chores,
     write: async () =>
-      (await createChore({ summary, start: date, startTime: time, assign: who?.ids ?? "up_for_grabs", rewardPoints: stars, emojiIcon: icon, description, repeat: repeat?.rule })).map((c) => c.id),
+      (await createChore({ summary, start: date, startTime: time, assign: who?.ids ?? "up_for_grabs", rewardPoints: stars, emojiIcon: icon, description, repeat: repeat?.rule, renewAfterDays: repeat?.afterDays })).map((c) => c.id),
     expect: audience.map((id) => (c) =>
       choreProfile(c) === id &&
       (c.attributes.up_for_grabs === true) === grabs &&
@@ -626,8 +641,9 @@ async function planCreateChore(input: unknown): Promise<CreatePlan<ChoreResource
       choreInstance(c).date === date &&
       (c.attributes.start_time ?? "").slice(0, 5) === (time ?? "") &&
       (c.attributes.reward_points ?? 0) === (stars ?? 0) &&
-      choreInstance(c).recurring === (repeat !== null) &&
-      (!repeat || repeat.until === null || c.attributes.recurring_until === repeat.until)),
+      choreInstance(c).recurring === (repeat?.rule !== undefined) &&
+      (repeat?.afterDays === undefined ? choreInstance(c).renews === null : choreInstance(c).renews?.every === repeat.afterDays && choreInstance(c).renews?.unit === "day") &&
+      (!repeat?.until || c.attributes.recurring_until === repeat.until)),
     where: CHORES,
   };
 }
@@ -645,14 +661,25 @@ function notes(value: unknown): string | undefined {
   return value.trim();
 }
 
-function choreRepeat(value: unknown, date: string) {
+function choreRepeat(value: unknown, date: string): { text: string; until: string | null; rule?: ChoreRepeat; afterDays?: number } | null {
   if (value === undefined) return null;
   const raw = obj(value, "repeat");
-  noUnknown(raw, new Set(["every", "until"]));
+  noUnknown(raw, new Set(["every", "until", "on", "afterDays"]));
+  const afterDays = raw.afterDays;
+  if (afterDays !== undefined) {
+    if (raw.every !== undefined || raw.until !== undefined || raw.on !== undefined) throw writeError("invalid_repeat", "repeat.afterDays goes alone.");
+    if (typeof afterDays !== "number" || !Number.isInteger(afterDays) || afterDays < 1 || afterDays > 365) throw writeError("invalid_repeat", "repeat.afterDays must be a whole number from 1 to 365.");
+    return { text: `, due again ${renewText({ every: afterDays, unit: "day" })}`, until: null, afterDays };
+  }
   if (raw.every !== "day" && raw.every !== "week" && raw.every !== "month") throw writeError("invalid_repeat", 'repeat.every must be "day", "week" or "month".');
   const until = raw.until === undefined ? null : realDate(raw.until, "repeat.until");
   if (until !== null && until < date) throw writeError("invalid_repeat", "repeat.until is before the first day.");
-  return { every: raw.every, until, rule: buildChoreRepeat(({ day: "daily", week: "weekly", month: "monthly" } as const)[raw.every], date, until ?? undefined) };
+  if (raw.on !== undefined && (raw.every !== "month" || (raw.on !== "date" && raw.on !== "weekday"))) throw writeError("invalid_repeat", 'repeat.on is "date" or "weekday", and only with every: "month".');
+  const nth = raw.on === "weekday";
+  if (nth && weekdayPlace(date) > 4) throw writeError("invalid_repeat", FIFTH_WEEKDAY);
+  const kind = nth ? "monthly_weekday" : ({ day: "daily", week: "weekly", month: "monthly" } as const)[raw.every];
+  const text = `, repeating every ${raw.every}${nth ? " on that weekday, at the same place in the month" : ""}${until ? ` until ${until}` : " with no end"}`;
+  return { text, until, rule: buildChoreRepeat(kind, date, until ?? undefined) };
 }
 
 async function planCreateRoutine(input: unknown): Promise<CreatePlan<ChoreResource>> {
@@ -692,26 +719,45 @@ async function loadChore(raw: Record<string, unknown>): Promise<{ id: string; dt
   return { id, dto, record, chore: choreInstance(record), what: `"${dto.title}" on ${dto.date}`, read };
 }
 
-async function planSetDone(input: unknown, timeZone: string): Promise<ChangePlan<ChoreRead, ChoreDto>> {
+/** The chore after a status change: by id, or by series and day for a renewing one, whose id changes with its status. */
+function sameChore(chore: ChoreInstance, { chores }: ChoreRead): ChoreResource | undefined {
+  const match = (c: ChoreResource): boolean => {
+    const now = choreInstance(c);
+    return now.seriesId === chore.seriesId && now.date === chore.date;
+  };
+  return chores.find((c) => String(c.id) === chore.id) ?? (chore.renews ? chores.find(match) : undefined);
+}
+
+async function planSetDone(input: unknown, timeZone: string): Promise<ChoreChangePlan> {
   const raw = obj(input, "chores.setDone");
-  noUnknown(raw, new Set(["id", "date", "version", "done"]));
+  noUnknown(raw, new Set(["id", "date", "version", "done", "doneBy"]));
   if (typeof raw.done !== "boolean") throw writeError("bad_input", "done must be true or false.");
   const done = raw.done;
   const { id, dto, chore, what, read } = await loadChore(raw);
-  if (dto.upForGrabs) throw writeError("unsupported", "How Skylight records who did an Up for Grabs chore has not been captured. Mark it in the Skylight app.");
-  if (dto.skipped) throw writeError("unsupported", "That day was skipped, and how Skylight undoes a skip has not been captured. Change it in the Skylight app.");
+  if (dto.upForGrabs && (chore.recurring || chore.renews)) throw writeError("unsupported", "How Skylight completes an Up for Grabs chore that repeats has not been captured. Mark it in the Skylight app.");
+  if (dto.skipped) throw writeError("unsupported", "That day was skipped. Undo the skip first, with chores.unskip().");
+  if (raw.doneBy !== undefined && !(dto.upForGrabs && done)) throw writeError("bad_input", "doneBy is only for marking an Up for Grabs chore done.");
   const changes = dto.done !== done;
+  if (dto.upForGrabs && done && changes && raw.doneBy === undefined) throw writeError("bad_input", "An Up for Grabs chore needs doneBy: the profile id of who did it.");
+  const who = raw.doneBy === undefined ? undefined : await people([raw.doneBy]);
+  const doer = who?.ids[0];
+  const renewal = chore.renews ? (done ? ` It is due again ${renewText(chore.renews)}.` : " The next day it set up goes away.") : "";
   const effect = !changes
     ? `${what} is already ${done ? "done" : "not done"}. Nothing would change.`
     : done
-      ? `Marks ${what} done. It awards its stars, counts toward a routine's streak, and shows on the family's displays.`
-      : `Marks ${what} not done. It takes back that day's stars and streak credit; a longest-streak record is not lowered.`;
+      ? `Marks ${what} done${who ? ` by ${who.names[0]}, who gets the chore` : ""}. It awards its stars, counts toward a routine's streak, and shows on the family's displays.${renewal}`
+      : `Marks ${what} not done. It takes back that day's stars and streak credit; a longest-streak record is not lowered.${dto.upForGrabs ? " It goes back up for grabs." : ""}${renewal}`;
+  const stored = (r: ChoreRead) => sameChore(chore, r);
   return {
     preview: { action: "update", item: dto, effect, changes },
     id,
     read,
-    write: () => setChoreStatus(chore, done ? "complete" : "pending", getTodayDate(timeZone)),
-    done: ({ chores }) => chores.some((c) => String(c.id) === id && isChoreDone(c.attributes.status) === done),
+    write: () => setChoreStatus(chore, done ? "complete" : "pending", getTodayDate(timeZone), doer),
+    done: (r) => {
+      const c = stored(r);
+      return c !== undefined && isChoreDone(c.attributes.status) === done && (doer === undefined || choreProfile(c) === doer);
+    },
+    stored,
     where: CHORES,
   };
 }
@@ -720,10 +766,10 @@ async function planSkip(input: unknown, timeZone: string): Promise<ChangePlan<Ch
   const raw = obj(input, "chores.skip");
   noUnknown(raw, new Set(["id", "date", "version"]));
   const { id, dto, chore, what, read } = await loadChore(raw);
-  if (!chore.recurring || chore.routine) throw writeError("unsupported", "Only a repeating chore that is not a routine can be skipped here.");
+  if (!chore.recurring || chore.routine) throw writeError("unsupported", "Only a chore that repeats on a schedule and is not a routine can be skipped here.");
   if (dto.done) throw writeError("unsupported", "That day is already done.");
   return {
-    preview: { action: "update", item: dto, effect: dto.skipped ? `${what} is already skipped. Nothing would change.` : `Skips ${what}: it is not due that day and awards no stars. Only the Skylight app can undo it.`, changes: !dto.skipped },
+    preview: { action: "update", item: dto, effect: dto.skipped ? `${what} is already skipped. Nothing would change.` : `Skips ${what}: it is not due that day and awards no stars.`, changes: !dto.skipped },
     id,
     read,
     write: () => setChoreStatus(chore, "skipped", getTodayDate(timeZone)),
@@ -732,10 +778,25 @@ async function planSkip(input: unknown, timeZone: string): Promise<ChangePlan<Ch
   };
 }
 
-/** The edited chore in a read-back: the same record for a one-off, the series now covering that day for a repeating one. */
-type ChoreUpdatePlan = ChangePlan<ChoreRead, ChoreDto> & { stored: (read: ChoreRead) => ChoreResource | undefined };
+async function planUnskip(input: unknown, timeZone: string): Promise<ChangePlan<ChoreRead, ChoreDto>> {
+  const raw = obj(input, "chores.unskip");
+  noUnknown(raw, new Set(["id", "date", "version"]));
+  const { id, dto, chore, what, read } = await loadChore(raw);
+  if (!chore.recurring || chore.routine) throw writeError("unsupported", "Only a chore that repeats on a schedule and is not a routine can be un-skipped here.");
+  return {
+    preview: { action: "update", item: dto, effect: dto.skipped ? `Undoes the skip of ${what}: it is due again that day. It shows on the family's displays.` : `${what} is not skipped. Nothing would change.`, changes: dto.skipped },
+    id,
+    read,
+    write: () => setChoreStatus(chore, "pending", getTodayDate(timeZone)),
+    done: ({ chores }) => chores.some((c) => String(c.id) === id && !isChoreSkipped(c.attributes.status) && !isChoreDone(c.attributes.status)),
+    where: CHORES,
+  };
+}
 
-async function planUpdateChore(input: unknown): Promise<ChoreUpdatePlan> {
+/** `stored` finds the changed chore in a read-back, whose id may be another one than before. */
+type ChoreChangePlan = ChangePlan<ChoreRead, ChoreDto> & { stored: (read: ChoreRead) => ChoreResource | undefined };
+
+async function planUpdateChore(input: unknown): Promise<ChoreChangePlan> {
   const raw = obj(input, "chores.update");
   noUnknown(raw, new Set(["id", "date", "version", "title", "points", "newDate", "time", "profileId"]));
   const summary = raw.title === undefined ? undefined : title(raw.title);
@@ -745,8 +806,9 @@ async function planUpdateChore(input: unknown): Promise<ChoreUpdatePlan> {
   if ([summary, stars, newDate, time, raw.profileId].every((v) => v === undefined)) throw writeError("bad_input", "Give at least one of title, points, newDate, time and profileId.");
   const who = raw.profileId === undefined ? undefined : await people([raw.profileId]);
   const { id, dto, chore, record, what, read } = await loadChore(raw);
+  if (chore.renews) throw writeError("unsupported", "How Skylight edits a chore that comes back after it is done has not been captured. Change it in the Skylight app.");
   if (chore.routine && (time !== undefined || who)) throw writeError("unsupported", "A routine's time and person cannot be changed here.");
-  if (dto.upForGrabs && who) throw writeError("unsupported", "How Skylight gives an Up for Grabs chore to a person has not been captured. Do it in the Skylight app.");
+  if (dto.upForGrabs && who) throw writeError("unsupported", "An Up for Grabs chore gets its person when it is marked done: use chores.setDone() with doneBy.");
   if (newDate !== undefined && chore.recurring) throw writeError("unsupported", "Only a one-off chore can be moved to another day here.");
 
   const changes: ChoreChanges = {};
@@ -800,7 +862,7 @@ async function planDeleteChore(input: unknown): Promise<ChangePlan<ChoreRead, Ch
   if (chore.recurring && scope === undefined) throw writeError("scope_required", 'That is a repeating chore: say scope "one" (that day only; not for a routine), "future" (this day and every later one) or "all" (the whole series).');
   if (!chore.recurring && scope !== undefined) throw writeError("scope_not_allowed", "scope applies to a repeating chore only.");
   if (chore.routine && scope === "one") throw writeError("scope_not_allowed", 'A routine can be deleted with scope "future" or "all" only.');
-  const target = scope === "all" ? `every day of "${dto.title}", past and future` : scope === "future" ? `${what} and every later day` : scope === "one" ? `${what}, and no other day` : what;
+  const target = scope === "all" ? `every day of "${dto.title}", past and future` : scope === "future" ? `${what} and every later day` : scope === "one" ? `${what}, and no other day` : chore.renews ? `${what}, completely: every day it was done and the next one` : what;
   return {
     preview: { action: "delete", item: dto, effect: `Permanently deletes ${target}${dto.routine ? ", with its streak history" : ""}.`, changes: true },
     id,
@@ -1292,11 +1354,14 @@ export interface HouseholdApi {
     /** A weekly routine per person. Resolves with the first day of each. */
     createRoutine(input: CreateRoutineInput): Promise<ChoreDto[]>;
     previewSetDone(input: SetChoreDoneInput): Promise<HouseholdChangePreview<ChoreDto>>;
-    /** Mark a chore, or one day of a repeating one, done or not done. A skipped day and an Up for Grabs chore are `unsupported`. */
+    /** Mark a chore, or one day of a repeating one, done or not done. An Up for Grabs chore needs `doneBy`. A skipped day is `unsupported`: undo the skip first. */
     setDone(input: SetChoreDoneInput): Promise<ChoreDto>;
     previewSkip(input: ChoreRef): Promise<HouseholdChangePreview<ChoreDto>>;
-    /** Skip one day of a repeating chore. Routines and one-off chores are `unsupported`, and so is undoing it. */
+    /** Skip one day of a repeating chore. Routines and one-off chores are `unsupported`. */
     skip(input: ChoreRef): Promise<ChoreDto>;
+    previewUnskip(input: ChoreRef): Promise<HouseholdChangePreview<ChoreDto>>;
+    /** Undo a skip: the day is due again. */
+    unskip(input: ChoreRef): Promise<ChoreDto>;
     previewUpdate(input: UpdateChoreInput): Promise<HouseholdChangePreview<ChoreDto>>;
     /** A repeating chore changes from that day on and, except on its first day, comes back with a NEW id. */
     update(input: UpdateChoreInput): Promise<ChoreDto>;
@@ -1445,9 +1510,14 @@ export function householdApi(timeZone: string, run: Run, runRead: Run, runCommit
       previewCreateRoutine: routine.preview,
       createRoutine: (input) => runCommit(async () => named(await routine.commit(input), CHORES, toChore)),
       previewSetDone: (input) => runRead(async () => (await planSetDone(input, timeZone)).preview),
-      setDone: (input) => runCommit(async () => changeChore(await asRead(() => planSetDone(input, timeZone)))),
+      setDone: (input) => runCommit(async () => {
+          const plan = await asRead(() => planSetDone(input, timeZone));
+          return changeChore(plan, plan.stored);
+        }),
       previewSkip: (input) => runRead(async () => (await planSkip(input, timeZone)).preview),
       skip: (input) => runCommit(async () => changeChore(await asRead(() => planSkip(input, timeZone)))),
+      previewUnskip: (input) => runRead(async () => (await planUnskip(input, timeZone)).preview),
+      unskip: (input) => runCommit(async () => changeChore(await asRead(() => planUnskip(input, timeZone)))),
       previewUpdate: (input) => runRead(async () => (await planUpdateChore(input)).preview),
       update: (input) =>
         runCommit(async () => {

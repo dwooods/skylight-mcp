@@ -4,6 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { loadConfig } from "./config.js";
 import { initializeClient } from "./api/client.js";
 import { registerTools } from "./tools/registry.js";
+import { readPhotoFile } from "./photo-file.js";
 import { defaultCredentialStore } from "./api/credential-store.js";
 
 /**
@@ -24,7 +25,7 @@ export async function createServer(): Promise<{
     version: "1.0.0",
   });
 
-  registerTools(server, { hasPlus });
+  registerTools(server, { hasPlus, readPhoto: readPhotoFile });
 
   return {
     start: async () => {

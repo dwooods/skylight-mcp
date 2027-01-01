@@ -3,9 +3,8 @@ import { getClient } from "../client.js";
 /**
  * The household's photo and video feed, as the Skylight web app's Photos page reads it.
  *
- * Read-only, and used only by the `skylight-mcp photos export` CLI command: photos are out of
- * scope for the MCP tools (issue #66), so nothing here is registered as a tool or reachable from
- * the hosted Worker or the library entry.
+ * Read-only. The `skylight-mcp photos export` CLI command is the one user of `assetUrl`; the photo
+ * tools and the library read ids, days and captions through here and never pass a link on.
  *
  * The frame's own feed (`/hq/messages`) needs a device-scoped token and answers 403 to a user
  * sign-in, so this is the user-scoped route the web app uses. It is cursor-paged: the first page

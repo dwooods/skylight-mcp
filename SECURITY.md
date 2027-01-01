@@ -48,6 +48,23 @@ secrets and never commit them:
    **push protection** (Settings → Code security). Both are on by default
    for public repos.
 
+## Photo upload (local server and library)
+
+Uploading is the one action that sends a request to a host other than Skylight's API: the file goes to
+Skylight's own storage bucket on Amazon S3, the way the web app does it.
+
+- The Skylight sign-in is never sent to S3. The request there is made on its own, signed with storage
+  credentials that Skylight issues for a short time.
+- Those credentials stay in memory for one upload. They are never logged, returned or put in an error.
+- The host is always `{bucket}.s3.{region}.amazonaws.com`. Bucket, region and folder come from Skylight and
+  are checked against a strict pattern first; anything else is refused. No redirect is followed.
+- `upload_photo` exists only on the local server. It reads one file, by full path, and only if the name ends
+  in .jpg or .jpeg and the contents are a JPEG, so it cannot be used to send another kind of file. Like every
+  tool it runs when the model calls it: the preview and `confirm: true` are what ask for your yes.
+- The file is sent unchanged, including any place and camera data in it.
+- The photo tools and the library never return a link to a picture. Skylight's links are signed and open the
+  photo for anyone who has one.
+
 ## Photo export (CLI)
 
 `skylight-mcp photos export` reads the photo feed through the same pinned-host client as every
@@ -91,7 +108,7 @@ Limit: an importer holds a live bearer token and can do whatever the token allow
   `vars` entry in `wrangler.jsonc`.
 - The Worker stores Skylight tokens only inside OAuth grant props, which
   workers-oauth-provider encrypts; it keeps no plaintext credential anywhere.
-- The hosted tool set excludes photo uploads and every `delete_*` tool except an explicit
+- The hosted tool set excludes `upload_photo` and every `delete_*` tool except an explicit
   allowlist (`HOSTED_DESTRUCTIVE_ALLOWLIST` in `src/worker/mcp.ts`). Each allowlisted delete is
   preview-first and needs `confirm: true`. `delete_source_calendar` and `delete_label` are local-only.
 - **Calendar deletes reach other people.** `delete_calendar_event` can delete events synced from a

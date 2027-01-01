@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.39.0] - 2027-01-01
+
+Built from a web app capture of 2027-01-01. Mocked tests only: none of it has been run against a real frame yet. Photo upload has an open question: the names of the fields in Skylight's storage credentials could not be read during the capture. It accepts the usual names and otherwise stops before sending anything.
+
+### Added
+- **Photos.** `get_photos`, `update_photo_caption`, `create_album` and `update_album`, also on the hosted server. `upload_photo` (a JPEG from this computer), `delete_photos` and `delete_album` on the local server only. Library: `photos.*`, each write a preview/commit pair, with the new error code `upload_failed`. No link to a picture is ever returned.
+- **Up for Grabs chores can be completed.** `complete_chore` takes `doneBy`, who did it; library `setDone` the same, as a profile id. Undoing puts the chore back up for grabs.
+- **A skip can be undone.** `skip_chore` with `undo: true`; library `chores.unskip`.
+- **Two more chore repeats.** The same weekday every month, such as the 4th Friday (`repeat: "monthly_weekday"`; library `on: "weekday"`), and due again N days after it is done (`repeatAfterDays`; library `repeat: { afterDays }`).
+- **Delete a recipe together with the meals planned from it.** `delete_recipe_with_meals` on the local server; library `deleteRecipe` with `withMeals: true`. The preview names the days.
+
+### Changed
+- The hosted server now has the photo tools that read, caption and arrange. Before, it had none.
+- `chores.list` items carry `renews`, and chore versions are computed differently: read again before changing a chore read with an older version of the library.
+
+### Fixed
+- `get_albums` called every album "Untitled Album". It now shows the real titles and sizes, and leaves out the thumbnail links.
+- A chore that comes back after it is done was treated as a repeating one once it had been done, so completing it again and deleting it sent requests the app does not send. It is now recognised.
+- The hosted sign-in page said the server cannot delete anything. It now lists what it can delete.
+
 ## [1.38.1] - 2027-01-01
 
 Mocked tests only: this version has not been run against a real frame. What Skylight does, and the same way around it, was seen live in another app on 2027-01-01.

@@ -33,7 +33,7 @@ export function consentPage(details: ConsentDescription, handle: string, default
     `<h1>Allow <em>${name}</em> to use your Skylight calendar?</h1>
 <p>${origin} Access will be sent to <strong>${escape(details.redirectHost)}</strong>.</p>
 ${details.redirectIsLoopback ? '<p class="warn"><strong>This sends access to an app on your computer.</strong> Continue only if you just started connecting from it.</p>' : ""}
-<p>It will be able to read the calendar, chores, lists, tasks, meals and rewards, and to create or edit them. It cannot delete anything or upload photos.</p>
+<p>It will be able to read the calendar, chores, lists, tasks, meals, rewards, messages, and photo captions and albums, and to create or edit them. It can delete calendar events, chores, lists and their items, messages, rewards, recipes, planned meals and task templates, each only after a preview. It cannot upload or delete photos.</p>
 <form method="post">
   <input type="hidden" name="handle" value="${escape(handle)}">
   <label for="passphrase">Setup passphrase</label>

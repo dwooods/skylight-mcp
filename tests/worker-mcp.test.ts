@@ -24,7 +24,7 @@ function rpc(body: unknown): Request {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("hosted MCP handler", () => {
-  it("lists read/write tools plus only the allowlisted delete, no photos", async () => {
+  it("lists read/write tools plus only the allowlisted delete, and photo tools that need no file and delete nothing", async () => {
     const res = await handleMcpRequest(rpc({ jsonrpc: "2.0", id: 1, method: "tools/list" }), props, "test");
     expect(res.status).toBe(200);
     const json = (await res.json()) as { result: { tools: Array<{ name: string; annotations?: Record<string, boolean> }> } };
@@ -36,7 +36,8 @@ describe("hosted MCP handler", () => {
       ["delete_calendar_event", "delete_chore", "delete_list", "delete_list_item", "delete_meal_sitting", "delete_message", "delete_recipe", "delete_reward", "delete_task_box_item"]
     );
     expect(names).not.toContain("delete_source_calendar");
-    expect(names).not.toContain("get_albums");
+    expect(names.filter((n) => /photo|album/.test(n)).sort()).toEqual(["create_album", "get_albums", "get_photos", "update_album", "update_photo_caption"]);
+    expect(names).not.toContain("delete_recipe_with_meals");
     const get = json.result.tools.find((t) => t.name === "get_calendar_events")!;
     expect(get.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
   });

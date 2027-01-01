@@ -20,7 +20,7 @@ import { registerListTools } from "./lists.js";
 import { registerMealTools } from "./meals.js";
 import { registerMessageTools } from "./messages.js";
 import { registerMiscTools } from "./misc.js";
-import { registerPhotoTools } from "./photos.js";
+import { registerPhotoTools, type PhotoReader } from "./photos.js";
 import { registerLabelTools } from "./labels.js";
 import { registerPlanningTools } from "./planning.js";
 import { registerRewardTools } from "./rewards.js";
@@ -96,8 +96,16 @@ export const TOOL_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   update_recipe: "write",
   add_recipe_to_grocery_list: "write",
   delete_recipe: "destructive",
+  delete_recipe_with_meals: "destructive",
   // photos (Plus)
+  get_photos: "read",
   get_albums: "read",
+  upload_photo: "write",
+  update_photo_caption: "write",
+  create_album: "write",
+  update_album: "write",
+  delete_album: "destructive",
+  delete_photos: "destructive",
   // planning (composite)
   get_week_overview: "read",
   find_conflicts: "read",
@@ -117,8 +125,10 @@ export interface RegisterToolsOptions {
   effects?: readonly ToolEffect[];
   /** Individual tools to register even if their effect class is excluded. Least-privilege exceptions. */
   include?: readonly string[];
-  /** Register the photo tools (uploads). Default: true when hasPlus. */
+  /** Register the photo tools. Default: true when hasPlus. */
   photos?: boolean;
+  /** Reads a photo from this computer. Without it (the hosted server) there is no upload_photo. */
+  readPhoto?: PhotoReader;
   /** Rate backstop for non-read tools. Default: the process-wide guard. Tests pass their own. */
   writeGuard?: WriteGuardLike;
 }
@@ -220,7 +230,7 @@ export function registerTools(server: McpServer, options: RegisterToolsOptions):
   if (options.hasPlus) {
     registerRewardTools(filtered);
     registerMealTools(filtered);
-    if (options.photos ?? true) registerPhotoTools(filtered);
+    if (options.photos ?? true) registerPhotoTools(filtered, options.readPhoto);
   }
 
   return registered;

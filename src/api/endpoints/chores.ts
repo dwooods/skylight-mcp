@@ -71,6 +71,8 @@ export interface CreateChoreOptions {
   emojiIcon?: string;
   /** From buildChoreRepeat. Left out: a one-off chore. */
   repeat?: ChoreRepeat;
+  /** Comes back this many days after it is done. Not with `repeat`. Only days are captured (2027-01-01). */
+  renewAfterDays?: number;
 }
 
 /**
@@ -90,8 +92,8 @@ export async function createChore(options: CreateChoreOptions): Promise<ChoreRes
     up_for_grabs: grabs,
     recurrence_set: options.repeat?.recurrenceSet ?? null,
     recurring_until: options.repeat?.recurringUntil ?? null,
-    renewal_interval: null,
-    renewal_unit: null,
+    renewal_interval: options.renewAfterDays ?? null,
+    renewal_unit: options.renewAfterDays === undefined ? null : "day",
   };
   if (options.description !== undefined) body.description = options.description;
   if (options.rewardPoints !== undefined) body.reward_points = options.rewardPoints;
@@ -106,6 +108,12 @@ export async function createChore(options: CreateChoreOptions): Promise<ChoreRes
   return created;
 }
 
+export type ChoreRepeatKind = "daily" | "weekly" | "monthly" | "monthly_weekday";
+
+/** Which one of its weekday in the month a date is: 1 for the 1st to 7th, up to 5. */
+export const weekdayPlace = (date: string): number => Math.ceil(Number(date.slice(8, 10)) / 7);
+export const FIFTH_WEEKDAY = "The start date is a 5th weekday of its month, which most months do not have. Start on the 1st to 28th.";
+
 export interface ChoreRepeat {
   recurrenceSet: string[];
   recurringUntil: string | null;
@@ -113,17 +121,22 @@ export interface ChoreRepeat {
 
 /**
  * The rule for a repeating chore that is not a routine. Captured: daily with an end, weekly on the start's
- * weekday with and without one, and monthly on the start's day of the month with no end.
+ * weekday with and without one, monthly on the start's day of the month with no end, and monthly on a 4th
+ * Friday ("monthly_weekday", which takes the start's own weekday and its place in the month, 1st to 4th).
  *
  * `until` is the last day it can fall on. The app sends the end of that day in local time as a UTC instant
  * (UNTIL=20261226T075959Z for Dec 25 in California), and Skylight keeps only the date, Dec 26: one day late,
  * because its own rules count the UNTIL date as included. So the picked date itself is sent here.
  */
-export function buildChoreRepeat(every: "daily" | "weekly" | "monthly", start: string, until?: string): ChoreRepeat {
-  const parts = [`FREQ=${every.toUpperCase()}`, "INTERVAL=1"];
+export function buildChoreRepeat(every: ChoreRepeatKind, start: string, until?: string): ChoreRepeat {
+  const nth = weekdayPlace(start);
+  if (every === "monthly_weekday" && nth > 4) throw new Error(FIFTH_WEEKDAY);
+  const parts = [`FREQ=${every === "monthly_weekday" ? "MONTHLY" : every.toUpperCase()}`, "INTERVAL=1"];
   if (until !== undefined) parts.push(`UNTIL=${until.replaceAll("-", "")}T235959Z`);
   // getUTCDay counts from Sunday, WEEK_DAYS from Monday.
-  if (every === "weekly") parts.push("WKST=SU", `BYDAY=${WEEK_DAYS[(new Date(`${start}T00:00:00Z`).getUTCDay() + 6) % 7]}`);
+  const weekday = WEEK_DAYS[(new Date(`${start}T00:00:00Z`).getUTCDay() + 6) % 7];
+  if (every === "weekly") parts.push("WKST=SU", `BYDAY=${weekday}`);
+  if (every === "monthly_weekday") parts.push(`BYSETPOS=${nth}`, `BYDAY=${weekday}`);
   if (every === "monthly") parts.push(`BYMONTHDAY=${Number(start.slice(8, 10))}`);
   return { recurrenceSet: [`RRULE:${parts.join(";")}`], recurringUntil: until === undefined ? null : `${until}T23:59:59.999Z` };
 }
@@ -156,9 +169,11 @@ export interface ChoreInstance {
   seriesId: string;
   date: string;
   time: string | null;
-  /** Repeats, routines included. */
+  /** Repeats on a schedule, routines included: a delete needs a scope. False for one that `renews`. */
   recurring: boolean;
   routine: boolean;
+  /** Comes back this long after it is done. It has one open day at a time, and a delete takes all of it. */
+  renews: { every: number; unit: string } | null;
 }
 
 export function choreInstance(chore: ChoreResource): ChoreInstance {
@@ -166,14 +181,18 @@ export function choreInstance(chore: ChoreResource): ChoreInstance {
   const occurrence = parseOccurrenceId(id);
   const a = chore.attributes;
   const routine = a.routine === true;
+  // Once done, a renewing chore is listed as {series}-{date}, so its id must not make it look scheduled.
+  const scheduled = a.recurring === true || routine || (a.recurrence_set?.length ?? 0) > 0;
+  const renews = !scheduled && a.renewal_interval && a.renewal_unit ? { every: a.renewal_interval, unit: a.renewal_unit } : null;
   return {
     id,
     seriesId: occurrence?.seriesId ?? id,
     date: occurrence?.instanceDate ?? a.start,
     time: occurrence?.instanceTime ?? null,
     // Any sign of repeating counts, so a delete can only err towards asking for a scope.
-    recurring: a.recurring === true || routine || occurrence !== null || (a.recurrence_set?.length ?? 0) > 0,
+    recurring: scheduled || (occurrence !== null && renews === null),
     routine,
+    renews,
   };
 }
 
@@ -192,6 +211,9 @@ export async function findChore(id: string, today: string, date?: string): Promi
   return chores.find((c) => String(c.id) === id);
 }
 
+/** "2 days after it is done", for a chore that renews. */
+export const renewText = (r: { every: number; unit: string }): string => `${r.every} ${r.unit}${r.every === 1 ? "" : "s"} after it is done`;
+
 export interface CompletionResult {
   summary: string | null;
   status: string | null;
@@ -206,11 +228,13 @@ export interface CompletionResult {
  * Mark one day of a chore done, not done or skipped: `PUT /chores/{series id}/completions`. A one-off chore
  * sends no instance fields, a repeating one its date, a routine its date and time (all captured).
  * `completed_on` is the day the app is showing, which for a chore dated ahead is the chore's own day.
+ * "pending" also undoes a skip. `doneBy` is the profile id of who did an Up for Grabs chore.
  */
-export async function setChoreStatus(chore: ChoreInstance, status: "complete" | "pending" | "skipped", today: string): Promise<CompletionResult> {
+export async function setChoreStatus(chore: ChoreInstance, status: "complete" | "pending" | "skipped", today: string, doneBy?: string): Promise<CompletionResult> {
   const client = getClient();
   const body: Record<string, unknown> = { status };
-  if (chore.recurring) {
+  if (doneBy !== undefined) body.category_id = doneBy;
+  if (chore.recurring || chore.renews) {
     body.instance_date = chore.date;
     if (chore.time !== null) body.instance_time = chore.time;
   }
@@ -238,7 +262,8 @@ export type DeleteScope = "one" | "future" | "all";
 /**
  * Delete a chore. A repeating one needs a scope, sent as `?apply_to=`: "one" (captured on a repeating chore
  * that is not a routine), "future" is "this and future tasks" and "all" the whole series. It is required here
- * by the instance rather than by the caller, so a repeating chore can never be deleted without one.
+ * by the instance rather than by the caller, so a repeating chore can never be deleted without one. One that
+ * renews after it is done takes no scope, as in the app, and goes completely.
  */
 export async function deleteChore(chore: ChoreInstance, scope?: DeleteScope): Promise<void> {
   if (chore.recurring !== (scope !== undefined)) throw new Error(chore.recurring ? "A repeating chore needs a scope to delete." : "A one-off chore takes no scope.");

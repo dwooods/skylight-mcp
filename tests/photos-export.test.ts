@@ -260,10 +260,8 @@ describe("gallery", () => {
 });
 
 describe("not an MCP tool", () => {
-  it("no tool and no library export mentions the photo feed", async () => {
+  it("no tool exports the files", async () => {
     const { TOOL_EFFECTS } = await import("../src/tools/registry.js");
-    expect(Object.keys(TOOL_EFFECTS).filter((n) => /photo|export/.test(n))).toEqual([]);
-    const lib = await import("../src/lib.js");
-    expect(JSON.stringify(Object.keys(lib))).not.toMatch(/photo|Photo/);
+    expect(Object.keys(TOOL_EFFECTS).filter((n) => /export|download/.test(n))).toEqual([]);
   });
 });
