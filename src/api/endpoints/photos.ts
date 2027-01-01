@@ -1,4 +1,5 @@
 import { getClient } from "../client.js";
+import { NotFoundError } from "../../utils/errors.js";
 import { fetchFeedPage, FIRST_PAGE_TOKEN, type FeedItem } from "./photo-feed.js";
 
 /**
@@ -97,8 +98,46 @@ export async function deletePhotos(photoIds: readonly string[]): Promise<string[
 /** About 30 photos a page, so this looks through some 1,200 before giving up. */
 const FIND_PAGES = 40;
 
-/** The photos with these ids, newest pages first. One that is missing from the answer was not found. */
-export async function findPhotos(ids: readonly string[]): Promise<FeedItem[]> {
+/** A photo without its download link. */
+export type Photo = Omit<FeedItem, "assetUrl">;
+
+/**
+ * One photo, or null when Skylight has none by that id. The only read that has the caption: the feed leaves it out
+ * (seen 2027-01-01). The answer also holds signed links, a download token and the sender's email address, so only
+ * these fields leave here.
+ */
+export async function getPhoto(id: string): Promise<Photo | null> {
+  let res: { data?: { attributes?: { asset_type?: unknown; created_at?: unknown; caption?: unknown } } };
+  try {
+    res = await getClient().get(`/api/frames/{frameId}/messages/${digits(id, "The photo id")}`);
+  } catch (error) {
+    if (error instanceof NotFoundError) return null;
+    throw error;
+  }
+  const a = res.data?.attributes;
+  if (!a) throw new Error("Skylight described the photo in an unexpected shape.");
+  const text = (v: unknown): string => (typeof v === "string" ? v : "");
+  return { id, kind: text(a.asset_type).toLowerCase().includes("video") ? "video" : "photo", createdAt: text(a.created_at), caption: text(a.caption) };
+}
+
+/** How many photos to ask about at once. */
+const AT_ONCE = 6;
+
+/** These photos in the order asked, leaving out any that are not there. One request each. */
+export async function getPhotos(ids: readonly string[]): Promise<Photo[]> {
+  const found: Array<Photo | null> = [];
+  for (let i = 0; i < ids.length; i += AT_ONCE) found.push(...(await Promise.all(ids.slice(i, i + AT_ONCE).map(getPhoto))));
+  return found.filter((p): p is Photo => p !== null);
+}
+
+/** One page of the feed with captions: one request for the page and one for each photo on it. */
+export async function getPhotoPage(token: string = FIRST_PAGE_TOKEN): Promise<{ photos: Photo[]; next: string | null }> {
+  const { items, next } = await fetchFeedPage(token);
+  return { photos: await getPhotos(items.map((i) => i.id)), next };
+}
+
+/** Which of these are in the feed, for checking that a delete took. Without captions, see getPhoto. */
+export async function findInFeed(ids: readonly string[]): Promise<FeedItem[]> {
   const wanted = new Set(ids);
   const found = new Map<string, FeedItem>();
   let token: string | null = FIRST_PAGE_TOKEN;

@@ -180,9 +180,9 @@ export async function renameSourceCalendar(id: string, name: string): Promise<vo
  */
 export const readBackPolicy = { attempts: 4, delayMs: 500 };
 
-export async function readBackUntil<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<{ ok: boolean; value: T }> {
+export async function readBackUntil<T>(read: () => Promise<T>, done: (value: T) => boolean, attempts = readBackPolicy.attempts): Promise<{ ok: boolean; value: T }> {
   let value = await read();
-  for (let i = 1; i < readBackPolicy.attempts && !done(value); i++) {
+  for (let i = 1; i < attempts && !done(value); i++) {
     await new Promise((resolve) => setTimeout(resolve, readBackPolicy.delayMs));
     value = await read();
   }

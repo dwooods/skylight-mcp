@@ -533,6 +533,8 @@ export interface CreatePlan<R> {
   write: () => Promise<unknown[]>;
   /** One check per record expected: each must be matched by a different new record. */
   expect: Array<(record: R) => boolean>;
+  /** How often to look for it, half a second apart, when it can take longer than usual to show. */
+  checks?: number;
   where: string;
 }
 
@@ -555,13 +557,13 @@ export async function commitCreate<R extends { id: unknown }>(plan: CreatePlan<R
     created = await plan.write();
   } catch (error) {
     return settleUnknown(mapWriteFailure(error, plan.where), plan.where, async () =>
-      landed((await readBackUntil(plan.read, (list) => landed(list, null) !== undefined)).value, null)
+      landed((await readBackUntil(plan.read, (list) => landed(list, null) !== undefined, plan.checks)).value, null)
     );
   }
   const only = new Set(created.filter((id) => id !== undefined && id !== null && id !== "").map(base));
   if (only.size === 0) throw writeError("outcome_unknown", `Skylight accepted the write but did not say what it created. Read ${plan.where} before trying again.`);
   const id = [...only][0]!;
-  const back = await afterWrite(id, plan.where, () => readBackUntil(plan.read, (list) => landed(list, only) !== undefined));
+  const back = await afterWrite(id, plan.where, () => readBackUntil(plan.read, (list) => landed(list, only) !== undefined, plan.checks));
   const found = landed(back.value, only);
   if (!found) throw writeError("not_confirmed", `Skylight accepted the write, but reading it back does not show it as asked. Read ${plan.where} before trying again.`, { eventId: id });
   return found;

@@ -62,6 +62,8 @@ Skylight's own storage bucket on Amazon S3, the way the web app does it.
   in .jpg or .jpeg and the contents are a JPEG, so it cannot be used to send another kind of file. Like every
   tool it runs when the model calls it: the preview and `confirm: true` are what ask for your yes.
 - The file is sent unchanged, including any place and camera data in it.
+- Captions come from Skylight's record of one photo, which also holds the sender's email address and a download
+  token. Only the kind, day and caption are taken from it.
 - The photo tools and the library never return a link to a picture. Skylight's links are signed and open the
   photo for anyone who has one.
 

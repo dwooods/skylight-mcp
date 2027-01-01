@@ -1,8 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
-import { addToAlbum, createAlbum, deleteAlbum, deletePhotos, findPhotos, getAlbums, removeFromAlbum, renameAlbum, setCaption, type Album } from "../api/endpoints/photos.js";
-import { fetchFeedPage, FIRST_PAGE_TOKEN, type FeedItem } from "../api/endpoints/photo-feed.js";
+import { addToAlbum, createAlbum, deleteAlbum, deletePhotos, getAlbums, getPhotoPage, getPhotos, removeFromAlbum, renameAlbum, setCaption, type Album, type Photo } from "../api/endpoints/photos.js";
 import { uploadPhoto } from "../api/endpoints/photo-upload.js";
 import { getConfig } from "../config.js";
 import { formatErrorForMcp } from "../utils/errors.js";
@@ -19,9 +18,9 @@ const photoId = z.string().regex(/^\d{1,20}$/, "a photo id from get_photos");
 const albumId = z.string().regex(/^\d{1,20}$/, "an album id from get_albums").describe("ID of the album, from get_albums");
 const captionText = z.string().max(500);
 
-const day = (item: FeedItem): string => (item.createdAt ? dateInZone(Date.parse(item.createdAt), getConfig().timezone) : "an unknown day");
+const day = (item: Photo): string => (item.createdAt ? dateInZone(Date.parse(item.createdAt), getConfig().timezone) : "an unknown day");
 /** Never the download link: it opens the photo for anyone who has it. */
-const photoLine = (item: FeedItem): string => `${item.kind} ${item.id}, added ${day(item)}, ${item.caption ? `caption "${item.caption}"` : "no caption"}`;
+const photoLine = (item: Photo): string => `${item.kind} ${item.id}, added ${day(item)}, ${item.caption ? `caption "${item.caption}"` : "no caption"}`;
 const size = (a: Album): string => [a.photos !== null && `${a.photos} photo${a.photos === 1 ? "" : "s"}`, a.videos !== null && `${a.videos} video${a.videos === 1 ? "" : "s"}`].filter(Boolean).join(", ") || "size unknown";
 
 async function loadAlbum(id: string): Promise<Album | string> {
@@ -32,9 +31,9 @@ async function loadAlbum(id: string): Promise<Album | string> {
 }
 
 /** The photos, or what to say when one of them is not there. */
-async function loadPhotos(ids: string[]): Promise<FeedItem[] | string> {
+async function loadPhotos(ids: string[]): Promise<Photo[] | string> {
   const unique = [...new Set(ids)];
-  const found = await findPhotos(unique);
+  const found = await getPhotos(unique);
   const missing = unique.filter((id) => !found.some((f) => f.id === id));
   return missing.length ? `Not found among the frame's photos: ${missing.join(", ")}. Take the ids from get_photos.` : found;
 }
@@ -48,9 +47,9 @@ About 30 a page, in the order Skylight gives them. Use it to find the id of a ph
     { page: z.string().regex(/^\d{1,30}$/).optional().describe("The page number a previous call gave, for the next page") },
     async ({ page }) => {
       try {
-        const { items, next } = await fetchFeedPage(page ?? FIRST_PAGE_TOKEN);
-        if (items.length === 0) return reply("No photos found.");
-        return reply(`Photos:\n\n${items.map((i) => `- ${photoLine(i)}`).join("\n")}${next ? `\n\nThere are more: call again with page "${next}".` : ""}`);
+        const { photos, next } = await getPhotoPage(page);
+        if (photos.length === 0) return reply("No photos found.");
+        return reply(`Photos:\n\n${photos.map((p) => `- ${photoLine(p)}`).join("\n")}${next ? `\n\nThere are more: call again with page "${next}".` : ""}`);
       } catch (error) {
         return failed(error);
       }
