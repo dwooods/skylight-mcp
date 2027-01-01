@@ -32,10 +32,14 @@ let storage: () => Response;
 let status: Record<string, number>;
 let logs: string;
 let keeps: string[];
+/** How many feed reads the newest photo stays out of, as while Skylight makes its copies. */
+let lag: number;
 let sky: Skylight;
 
 const credentials = () => ({ access_key_id: `${HIDDEN}-id`, secret_access_key: `${HIDDEN}-secret`, session_token: `${HIDDEN}-session` });
-const feedItem = (p: { id: string; caption: string | null }) => ({ id: p.id, type: "message_status", attributes: { asset_type: "photo", created_at: "2026-12-20T04:00:00Z", destroyed_at: null, caption: p.caption, asset_url: `https://media.example.com/${p.id}.jpg?Signature=${HIDDEN}` } });
+const feedItem = (p: { id: string; caption: string | null }) => ({ id: p.id, type: "message_status", attributes: { asset_type: "photo", created_at: "2026-12-20T04:00:00Z", destroyed_at: null, asset_url: `https://media.example.com/${p.id}.jpg?Signature=${HIDDEN}` } });
+// The feed has no caption; only the read of one photo does, next to things that must never come out.
+const detail = (p: { id: string; caption: string | null }) => ({ id: p.id, type: "message_detail", attributes: { asset_type: "photo", created_at: "2026-12-20T04:00:00Z", caption: p.caption, download_token: HIDDEN, from_email: `${HIDDEN}@example.com`, asset_url: `https://media.example.com/${p.id}.jpg?Signature=${HIDDEN}` } });
 const album = (a: (typeof albums)[number]) => ({ id: a.id, type: "album", attributes: { title: a.title, kind: "standard", editable: a.editable, exclude_from_slideshow: false, thumbnails: [`https://media.example.com/t.jpg?Signature=${HIDDEN}`], photos_count: a.has.length, videos_count: 0 } });
 
 beforeEach(() => {
@@ -43,6 +47,7 @@ beforeEach(() => {
   logs = "";
   status = {};
   keeps = [];
+  lag = 0;
   photos = Array.from({ length: 5 }, (_, i) => ({ id: String(50 - i), caption: i === 0 ? "Beach" : null }));
   albums = [{ id: "7", title: "Trips", editable: true, has: ["50"] }, { id: "8", title: "Favorites", editable: false, has: [] }];
   target = { bucket: "example-bucket", region: "us-east-1", key_prefix: "uploads/42/", credentials_expire_at: "2037-01-01T00:00:00Z", credentials: credentials() };
@@ -66,7 +71,12 @@ beforeEach(() => {
     if (route === "/messages") {
       // Two a page, so finding an older one takes paging.
       const from = url.searchParams.get("page_token") === "__START__" ? 0 : Number(url.searchParams.get("page_token"));
-      return json({ data: photos.slice(from, from + 2).map(feedItem), meta: { has_next: from + 2 < photos.length, next_page_token: String(from + 2) } });
+      const shown = lag > 0 && lag-- ? photos.filter((p) => p.id !== "99") : photos;
+      return json({ data: shown.slice(from, from + 2).map(feedItem), meta: { has_next: from + 2 < shown.length, next_page_token: String(from + 2) } });
+    }
+    if (method === "GET" && /^\/messages\/\d+$/.test(route)) {
+      const one = photos.find((p) => p.id === route.split("/")[2]);
+      return one ? json({ data: detail(one) }) : new Response("{}", { status: 404 });
     }
     if (route.endsWith("/caption")) {
       photos.find((p) => p.id === route.split("/")[2])!.caption = body.caption;
@@ -296,6 +306,7 @@ describe("library photos", () => {
   it("uploads bytes and reads the photo back; a failure before the last step is upload_failed", async () => {
     await sky.photos.previewUpload({ data: JPEG, caption: "Hi" });
     expect(calls).toEqual([]);
+    lag = 9; // Skylight is still making its copies
     expect(await sky.photos.upload({ data: JPEG, caption: "Hi" })).toMatchObject({ id: "99", caption: "Hi" });
     storage = () => new Response("", { status: 403 });
     expect((await fail(() => sky.photos.upload({ data: JPEG }))).code).toBe("upload_failed");

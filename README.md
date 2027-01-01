@@ -155,7 +155,7 @@ npx -y @davidwoods/skylight-mcp photos export
 
 Downloads every photo and video in your Skylight feed (Plus) to `~/Pictures/skylight-export`
 (choose another folder with `--out <folder>`): the files in `files/`, a `manifest.json` (id,
-date, caption, file name), and an `index.html` gallery you can open in a browser. Read-only on
+date, file name; captions are not in the feed, so they come out empty), and an `index.html` gallery you can open in a browser. Read-only on
 Skylight. Run it again to pick up new items: files already there are skipped, and an interrupted
 run resumes. Skylight keeps display copies (about 1200x1600), not your camera originals.
 This is a command and deliberately not an MCP tool. The Skylight sign-in is sent only to
@@ -481,14 +481,14 @@ last captured are recorded in the repository's build log.
 | Calendar | Read events and source calendars; create (with profiles), update, delete events | All, delete included (preview first; never subscribed feed events). Removing a synced calendar or a label is local only | Read, create, update and delete live-tested, including repeating events (edit scopes one and all; delete scopes one, future and all), all-day series and a one-off event written to a Google calendar. Not yet live: a series written to Google |
 | Planning | Week overview, conflicts, free slots, bulk meal plan | All four | All four live-tested (conflicts and free slots as reads; the bulk meal plan through the hosted server) |
 | Meals (Plus) | Read categories and meals, with who each meal is for and how it repeats; create, rename, move, delete one-off meals; repeating meals with Skylight's repeat options (every N day, week, month or year; weekdays; day of the month or nth weekday; an end date), and a series' rule changed with scope `all` | All, delete included | Live-tested through the MCP tools and the library, except the full repeat options (since 1.28.0), which are live-tested through the library, through the MCP tools on the local server and through the hosted connector (2026-11-20: one throwaway series created, its end moved and then deleted with scope `all`), and for monthly rules on the 31st, on the 5th Monday, on the 29th across a leap February and every 2 months (2026-11-22, library) |
-| Recipes (Plus) | Read, create, update, delete recipes, alone or with the meals planned from them; put chosen ingredients on the grocery list (Skylight picks them out of the text) | All but deleting a recipe with its meals | Reads live-tested through the hosted server. Deleting with planned meals is mocked only. The other writes and the grocery step passed a live check through the library (2026-12-22); of the tools, only `add_recipe_to_grocery_list` has been run live (2026-12-22) |
+| Recipes (Plus) | Read, create, update, delete recipes, alone or with the meals planned from them; put chosen ingredients on the grocery list (Skylight picks them out of the text) | All but deleting a recipe with its meals | Reads live-tested through the hosted server. Deleting with planned meals was run live on 2027-01-01. The other writes and the grocery step passed a live check through the library (2026-12-22); of the tools, only `add_recipe_to_grocery_list` has been run live (2026-12-22) |
 | Messages | Read; post to everyone or to named profiles, now, at a set time, or weekly until a date (silent by default); edit text, sender and time; delete | All four, delete included | Reading, posting now, editing a message to everyone and deleting live-tested. Weekly messages at a set time and editing one sent to a named profile passed live through the library (2026-12-22); the MCP tools themselves have not been run live for them, nor has moving a message to another time |
-| Chores and routines | Read (routines marked, Up for Grabs included); create one-off, Up for Grabs, daily, weekly and monthly chores (on a date or a weekday such as the 4th Friday), chores due again N days after they are done, and weekly routines; change title, stars, date, time, person or a routine's schedule; mark a day done or not done, naming who did an Up for Grabs chore; skip a day and undo it; delete one day, this and later days, or all | All, delete included | Read, one-off create and one-off delete live-tested. The same requests passed live through the library (2026-12-22), except changing a chore's person, monthly repeats and everything added in 1.39.0 (Up for Grabs completion, undoing a skip, nth-weekday and after-done repeats: mocked only); the MCP tools themselves have not been run live for them |
+| Chores and routines | Read (routines marked, Up for Grabs included); create one-off, Up for Grabs, daily, weekly and monthly chores (on a date or a weekday such as the 4th Friday), chores due again N days after they are done, and weekly routines; change title, stars, date, time, person or a routine's schedule; mark a day done or not done, naming who did an Up for Grabs chore; skip a day and undo it; delete one day, this and later days, or all | All, delete included | Read, one-off create and one-off delete live-tested. The same requests passed live through the library (2026-12-22), except changing a chore's person, monthly repeats on a date, and completing an Up for Grabs chore (not confirmed: the read-back failed on 2027-01-01); the MCP tools themselves have not been run live for them |
 | Task box | List items; add a task; delete a template by id | Yes, delete included | List and delete live-tested; add passed live through the library (2026-12-22) |
 | Lists | Read lists and items; create, update, hide and delete lists; add, rename, check off, section and delete items; clear completed items; organize a shopping list into sections | All but clearing completed items | Reads live-tested. Creating, updating and deleting passed live through the library (2026-12-22). Clearing completed items, organizing, and the MCP tools themselves have not been run live |
 | Family and devices | Profiles with IDs, avatars, colours, household info, devices | Yes | Profiles live-tested; the rest inherited |
 | Rewards (Plus) | Read stars (by profile) and rewards; create, update, redeem, unredeem, delete; give or take stars | All, delete included | Stars read, create and delete live-tested. Update, redeem, unredeem, and giving and taking stars passed live through the library (2026-12-22); the MCP tools themselves have not been run live for them |
-| Photos (Plus) | List photos (day, caption, id) and albums; upload a JPEG; change captions; create, rename, fill, empty and delete albums; delete photos. Export all photos and videos to a folder with the `photos export` command (not an MCP tool) | All but uploading and deleting | Export live-tested (2026-12-18). The rest is mocked only. Upload has an open question: the names of the fields in Skylight's storage credentials could not be read during the capture, so it accepts the usual ones and otherwise stops before sending anything |
+| Photos (Plus) | List photos (day, caption, id) and albums; upload a JPEG; change captions; create, rename, fill, empty and delete albums; delete photos. Export all photos and videos to a folder with the `photos export` command (not an MCP tool) | All but uploading and deleting | Export live-tested (2026-12-18). Upload put a picture on the frame (2027-01-01). Captions, albums and deletes are mocked only |
 
 ### Not supported
 
@@ -646,7 +646,7 @@ Needs Skylight Plus. `upload_photo`, `delete_photos` and `delete_album` are on t
 
 | Tool | Effect | Description |
 |------|--------|-------------|
-| `get_photos` | read | Photos and videos on the frame: id, kind, day added, caption. About 30 a page |
+| `get_photos` | read | Photos and videos on the frame: id, kind, day added, caption. About 30 a page, one request for each (Skylight's feed has no captions) |
 | `get_albums` | read | Albums with their ids and sizes |
 | `upload_photo` | write | Put a JPEG from this computer on the frame, by full path, with an optional caption. Up to 25 MB, sent as it is (place and camera data included). Previews unless `confirm: true` |
 | `update_photo_caption` | write | Change or clear a caption. Previews the old and new one unless `confirm: true` |
@@ -763,7 +763,7 @@ await sky.messages.create({ text: "Shoes on", profileIds: ["123"] });
 
 ### Photos (experimental, since 1.39.0)
 
-Needs Skylight Plus. Mocked tests only so far: not run against a real frame.
+Needs Skylight Plus. Upload has run against a real frame (2027-01-01); the rest has mocked tests only.
 
 ```js
 const { photos, next } = await sky.photos.list();                       // about 30; pass { page: next } for more
@@ -774,7 +774,7 @@ await sky.photos.updateAlbum({ id: album.id, version: album.version, addPhotoIds
 ```
 
 - Every write has its preview (`previewUpload`, `previewSetCaption`, `previewDelete`, `previewCreateAlbum`, `previewUpdateAlbum`, `previewDeleteAlbum`) and the usual contract.
-- `list` gives `{ id, kind, addedAt, caption, version }` and `albums` `{ id, title, editable, inSlideshow, photos, videos, version }`. **No function returns a link to a picture**: Skylight's are signed and open the photo for anyone who has one.
+- `list` gives `{ id, kind, addedAt, caption, version }`, with one request for each photo on the page because Skylight's feed has no captions, so do not call it on a timer; and `albums` `{ id, title, editable, inSlideshow, photos, videos, version }`. **No function returns a link to a picture**: Skylight's are signed and open the photo for anyone who has one.
 - `upload` takes a JPEG up to 25 MB and sends it as given: strip place and camera data first if you do not want it on Skylight. `upload_failed` means nothing reached the frame. The bytes go to Skylight's own Amazon S3 storage, signed with short-lived credentials that Skylight gives for that upload; your Skylight sign-in is never sent there.
 - `delete` `{ id, version }` removes one photo for good, from the frame and every album. `deleteAlbum` leaves the photos. An album Skylight keeps itself is `not_editable`.
 - `updateAlbum` reads back the title only: Skylight's list gives sizes, not contents, so compare `photos` before and after. If it stops halfway it throws `outcome_unknown`.
@@ -836,7 +836,7 @@ All calls go to `https://app.ourskylight.com/api` (pinned in code). `{f}` is the
 | Task box | `GET /frames/{f}/task_box/items` (live), `POST /frames/{f}/task_box/items`, `DELETE /frames/{f}/task_box/items/{id}` (live) |
 | Lists | `GET/POST /lists`, `GET/PUT/DELETE /lists/{id}`, `POST /lists/{id}/list_items`, `PUT/DELETE /lists/{id}/list_items/{itemId}`, `PUT /lists/{id}/list_items/bulk_update_section` |
 | Rewards | `GET/POST /rewards`, `PATCH/DELETE /rewards/{id}`, `POST /rewards/{id}/redeem`, `POST /rewards/{id}/unredeem` (both without a body), `GET/POST /reward_points` |
-| Photos | `GET/POST /frames/{f}/albums`, `PATCH/DELETE /albums/{id}`, `POST /albums/add_to` and `/remove_from`, `PUT /messages/{id}/caption`, `DELETE /messages/destroy_multiple` (captured 2027-01-01), `GET /frames/{f}/messages?page_token=` (the photo feed, cursor-paged from `__START__` by `meta.next_page_token`; captured from the web app 2026-12-18; used by `photos export` and the photo tools). Upload: `GET /messages/cloud_upload_credentials`, a signed `PUT` to Skylight's S3 bucket (the one call to another host, without the sign-in), `POST /messages/uploads` |
+| Photos | `GET/POST /frames/{f}/albums`, `PATCH/DELETE /albums/{id}`, `POST /albums/add_to` and `/remove_from`, `GET /messages/{id}` (the caption), `PUT /messages/{id}/caption`, `DELETE /messages/destroy_multiple` (captured 2027-01-01), `GET /frames/{f}/messages?page_token=` (the photo feed, cursor-paged from `__START__` by `meta.next_page_token`; captured from the web app 2026-12-18; used by `photos export` and the photo tools). Upload: `GET /messages/cloud_upload_credentials`, a signed `PUT` to Skylight's S3 bucket (the one call to another host, without the sign-in), `POST /messages/uploads` |
 
 The planning tools make no calls of their own; they combine the calendar, chore, meal and list calls above.
 

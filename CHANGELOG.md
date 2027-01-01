@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.39.0] - 2027-01-01
 
-Built from a web app capture of 2027-01-01. Mocked tests only: none of it has been run against a real frame yet. Photo upload has an open question: the names of the fields in Skylight's storage credentials could not be read during the capture. It accepts the usual names and otherwise stops before sending anything.
+Built from a web app capture of 2027-01-01. Run live the same day: undoing a skip, both new repeats, deleting a recipe with its planned meals, and the photo upload itself. Skylight's photo feed turned out to leave captions out, so they are read photo by photo; captions, albums and completing an Up for Grabs chore are not confirmed live yet.
 
 ### Added
 - **Photos.** `get_photos`, `update_photo_caption`, `create_album` and `update_album`, also on the hosted server. `upload_photo` (a JPEG from this computer), `delete_photos` and `delete_album` on the local server only. Library: `photos.*`, each write a preview/commit pair, with the new error code `upload_failed`. No link to a picture is ever returned.
