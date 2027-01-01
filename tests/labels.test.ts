@@ -47,7 +47,7 @@ function event(id: string, ...categoryIds: string[]) {
   return {
     id,
     type: "calendar_event",
-    attributes: { summary: `E${id}`, starts_at: "2026-11-12T18:00:00.000Z", ends_at: "2026-11-12T19:00:00.000Z", all_day: false, source: "google" },
+    attributes: { summary: `E${id}`, starts_at: "2037-11-12T18:00:00.000Z", ends_at: "2037-11-12T19:00:00.000Z", all_day: false, source: "google" },
     relationships: { categories: { data: categoryIds.map((c) => ({ id: c, type: "category" })) } },
   };
 }

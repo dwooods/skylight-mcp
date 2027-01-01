@@ -40,4 +40,24 @@ liveSuite("read tools answer", { tags: ["read", "smoke"] }, (ctx) => {
       expect(result.text.length).toBeGreaterThan(0);
     });
   }
+
+  // Skylight leaves a repeating all-day event out of a search that starts on its own day; our read must not.
+  it("a one-day search shows that day's repeating all-day events", async () => {
+    const wide = await ctx.call("get_calendar_events", { date: ctx.today(), dateEnd: ctx.daysFromToday(365) });
+    expect(wide.isError).toBe(false);
+    const found = wide.text
+      .split(/^- Event /m)
+      .filter((b) => /^ {2}all_day: true$/m.test(b) && /^ {2}recurring: true$/m.test(b))
+      .map((b) => ({ id: /^\(ID: ([^)]+)\)/.exec(b)?.[1], date: /^ {2}starts_at: (\d{4}-\d{2}-\d{2})/m.exec(b)?.[1] }))
+      .filter((e): e is { id: string; date: string } => e.id !== undefined && e.date !== undefined && e.date > ctx.today())
+      .slice(0, 3);
+    if (found.length === 0) {
+      ctx.note("one-day search not checked: no repeating all-day event in the next year");
+      return;
+    }
+    for (const e of found) {
+      const day = await ctx.call("get_calendar_events", { date: e.date });
+      expect(day.text.includes(`(ID: ${e.id})`), `a repeating all-day event is missing from a search for ${e.date} alone`).toBe(true);
+    }
+  });
 });

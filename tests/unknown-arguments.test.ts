@@ -84,6 +84,6 @@ describe.each([
     expect(urls).toEqual([]);
     const right = await rpc(options, "tools/call", { name: "find_conflicts", arguments: { date: "2037-03-03", dateEnd: "2037-03-10" } });
     expect(refusal(right.json)).toBe("");
-    expect(urls.some((u) => u.includes("date_min=2037-03-03"))).toBe(true);
+    expect(urls.some((u) => u.includes("date_min=2037-03-02&date_max=2037-03-11"))).toBe(true);
   });
 });

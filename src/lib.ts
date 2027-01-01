@@ -292,7 +292,7 @@ export interface MealCategoryDto {
 
 export interface Skylight {
   calendar: {
-    /** Events from `from` to `to`, both YYYY-MM-DD, both days included. */
+    /** Events that touch `from` to `to`, both YYYY-MM-DD, both days included. */
     events(range: { from: string; to: string }): Promise<EventDto[]>;
     sources(): Promise<SourceDto[]>;
     /** Check a new event and return exactly what `create` would write. Changes nothing. */

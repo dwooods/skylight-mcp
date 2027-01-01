@@ -7,9 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.38.1] - 2027-01-01
+
+Mocked tests only: this version has not been run against a real frame. What Skylight does, and the same way around it, was seen live in another app on 2027-01-01.
+
+### Fixed
+- **A search that starts on a holiday's own day now shows the holiday.** Skylight leaves a repeating all-day event (a holiday, a birthday) out when the search starts on its last day, so "what's on January 1?" missed New Year's Day. Every event read now asks Skylight from a day earlier and drops what was already over. This covers `get_calendar_events`, `get_week_overview`, `find_conflicts`, `find_free_slots`, the label counts, and the library's `calendar.events`. Updating or deleting such an event looks it up by its day, so that lookup is fixed too. A repeating all-day event that lasts several days is covered on its last day; its middle days have not been checked against Skylight.
+- On a computer set to a timezone east of UTC, event searches left out the last day asked for, so a one-day search came back empty.
+
 ## [1.38.0] - 2026-12-22
 
-Built from two web app captures of recipes and the grocery list (2026-12-22). The library functions passed `scripts/library-recipes-live-check.mjs --groceries` on a real frame (2026-12-22). The MCP tools have not been run live. Known oddity: Skylight's picks vary: it twice found nothing in a recipe that had ingredients, and 15 repeats of the same steps all found them. The cause is unknown, so the tools ask a second time before saying nothing was found.
+Built from two web app captures of recipes and the grocery list (2026-12-22). The library functions passed `scripts/library-recipes-live-check.mjs --groceries` on a real frame (2026-12-22). Of the MCP tools, only `add_recipe_to_grocery_list` has been run live (2026-12-22). Known oddity: Skylight's picks vary: it twice found nothing in a recipe that had ingredients, and 15 repeats of the same steps all found them. The cause is unknown, so the tools ask a second time before saying nothing was found.
 
 ### Changed
 - **`add_recipe_to_grocery_list` previews first and needs `confirm: true`.** Skylight picks the items out of the recipe's text itself, and its app shows them for review before anything reaches the list. The tool now does the same: the preview names the items, marks those already on the list and returns a `draftId`; `skip` leaves items out. Before, it sent a request the app does not make, whose effect was never checked. `plan_week_meals` with `addRecipesToGroceryList` uses the app's request too, adds everything Skylight picked, and names it in the reply.

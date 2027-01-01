@@ -97,6 +97,7 @@ Releases are manual. There is no tag-triggered workflow: `.github/workflows` hol
 ## API Quirks
 
 - **Calendar date_max is exclusive**: When querying calendar events, `date_max` is treated as exclusive. The code adds 1 day to include events on the end date.
+- **Calendar date_min drops all-day repeats**: A repeating all-day event is left out when `date_min` is its own last day (a one-day search missed New Year's Day). `getCalendarEvents` asks from 1 day earlier and drops what was over, so read events through it, never through the endpoint directly.
 - **Auth format**: Managed email/password auth now uses OAuth and bearer tokens. Manual token auth may still use bearer or basic depending on the captured token.
 
 ## README support matrix
