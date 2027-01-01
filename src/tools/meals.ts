@@ -31,6 +31,8 @@ import {
   createRecipe,
   updateRecipe,
   deleteRecipe,
+  plannedFrom,
+  plannedText,
   approveGroceryDraft,
   getMealSittingsWithProfiles,
   mealProfileNames,
@@ -259,6 +261,33 @@ Parameters:
         }
         await deleteRecipe(recipeId);
         return { content: [{ type: "text" as const, text: `Deleted recipe "${name}" (ID: ${recipeId})` }] };
+      } catch (error) {
+        return { content: [{ type: "text" as const, text: formatErrorForMcp(error) }], isError: true };
+      }
+    }
+  );
+
+  // delete_recipe_with_meals tool: apart from delete_recipe so the hosted server can leave it out (one call, many meals)
+  server.tool(
+    "delete_recipe_with_meals",
+    `Permanently delete a saved recipe and every meal planned from it - Plus subscription required. To keep the planned meals, use delete_recipe.
+
+Parameters:
+- recipeId (required): ID of the recipe to delete
+- confirm: must be true to delete; without it nothing is deleted and a preview names the recipe and the days of its planned meals. Get an explicit yes to those first.`,
+    {
+      recipeId: z.string().describe("ID of the recipe to delete"),
+      confirm: z.boolean().optional().default(false).describe("Must be true to delete; otherwise only a preview is returned"),
+    },
+    async ({ recipeId, confirm }) => {
+      try {
+        const name = (await getRecipe(recipeId)).attributes.summary ?? "Untitled";
+        if (!confirm) {
+          const planned = plannedText(await plannedFrom(recipeId, getTodayDate(getConfig().timezone)));
+          return { content: [{ type: "text" as const, text: `Preview only, nothing deleted. Would permanently delete the recipe "${name}" (ID: ${recipeId}). ${planned} Call again with confirm: true after the user says yes.` }] };
+        }
+        const gone = await deleteRecipe(recipeId, true);
+        return { content: [{ type: "text" as const, text: `Deleted recipe "${name}" (ID: ${recipeId}) and ${gone.length} planned meal${gone.length === 1 ? "" : "s"}.` }] };
       } catch (error) {
         return { content: [{ type: "text" as const, text: formatErrorForMcp(error) }], isError: true };
       }

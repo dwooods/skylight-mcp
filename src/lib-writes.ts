@@ -45,6 +45,7 @@ export type WriteErrorCode =
   | "not_enough_stars"
   | "draft_not_ready"
   | "no_items"
+  | "upload_failed"
   | "skylight_refused"
   | "outcome_unknown"
   | "not_confirmed"
@@ -457,7 +458,7 @@ export async function settleUnknown<T>(failure: unknown, what: string, check: ()
 /** Map anything the write itself threw to the library's own error, never Skylight's text. Sign-in errors pass through. */
 export function mapWriteFailure(error: unknown, what = "the calendar"): unknown {
   const e = error as { name?: string; statusCode?: number } | null;
-  if (e && (e.name === "AuthenticationError" || e.name === "CredentialSaveError")) return error;
+  if (e && (e.name === "AuthenticationError" || e.name === "CredentialSaveError" || e.name === "SkylightWriteError")) return error;
   const status = typeof e?.statusCode === "number" ? e.statusCode : undefined;
   if (status !== undefined && status >= 400 && status < 500) {
     return writeError("skylight_refused", `Skylight refused the write (HTTP ${status}). Nothing was written.`, { status });

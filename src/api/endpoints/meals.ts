@@ -157,11 +157,43 @@ export async function updateRecipe(current: MealRecipeResource, changes: Partial
 }
 
 /**
- * Delete a recipe with the app's "This recipe" choice, which sends an empty `apply_to_sittings` (captured
- * 2026-12-22). Its other choice, "This recipe and planned meals", is not captured yet.
+ * Delete a recipe. The app's "This recipe" choice sends an empty `apply_to_sittings` (captured 2026-12-22);
+ * "This recipe and planned meals" sends "true" (captured 2027-01-01). Resolves with the ids of the meals that
+ * went with it, as Skylight lists them.
  */
-export async function deleteRecipe(recipeId: string): Promise<void> {
-  await getClient().request(recipePath(recipeId), { method: "DELETE", params: { apply_to_sittings: "" } });
+export async function deleteRecipe(recipeId: string, withPlannedMeals = false): Promise<string[]> {
+  const res = await getClient().request<{ meta?: { deleted_sitting_ids?: Array<string | number> } }>(recipePath(recipeId), {
+    method: "DELETE",
+    params: { apply_to_sittings: withPlannedMeals ? "true" : "" },
+  });
+  return (res.meta?.deleted_sitting_ids ?? []).map(String);
+}
+
+export interface PlannedMeal {
+  id: string;
+  /** The days it is planned on, within the window read. */
+  dates: string[];
+}
+
+/** The window `plannedFrom` looks at, in days before and after today. */
+export const PLANNED_WINDOW = { before: 31, after: 180 };
+
+/** Meals planned from a recipe, from a month back to half a year ahead. Ones outside that are not seen. */
+export async function plannedFrom(recipeId: string, today: string): Promise<PlannedMeal[]> {
+  const from = addDays(today, -PLANNED_WINDOW.before);
+  const to = addDays(today, PLANNED_WINDOW.after);
+  const { sittings } = await getMealSittingsWithProfiles({ dateMin: from, dateMax: addDays(to, 1) });
+  return sittings
+    .filter((s) => String(s.relationships?.meal_recipe?.data?.id ?? "") === recipeId)
+    .map((s) => ({ id: String(s.id), dates: (s.attributes.instances ?? (s.attributes.date ? [s.attributes.date] : [])).filter((d) => d >= from && d <= to).sort() }));
+}
+
+/** How planned meals are named before they are deleted with their recipe: up to ten days, then a count. */
+export function plannedText(meals: PlannedMeal[]): string {
+  const days = [...new Set(meals.flatMap((m) => m.dates))].sort();
+  const outside = "Planned meals more than a month back or half a year ahead were not looked up, and may go too.";
+  if (days.length === 0) return `No planned meal from it was found. ${outside}`;
+  return `The meals planned from it go too: ${days.slice(0, 10).join(", ")}${days.length > 10 ? ` and ${days.length - 10} more days` : ""}. ${outside}`;
 }
 
 /** How long to wait for Skylight to read a recipe's ingredients. It took about a second when captured. */

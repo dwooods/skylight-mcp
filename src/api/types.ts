@@ -51,6 +51,9 @@ export interface ChoreAttributes {
   routine: boolean | null;
   position: number | null;
   up_for_grabs?: boolean | null;
+  /** Set when the next one comes this long after the chore is done ("Completed Date"). `recurring` is false then. */
+  renewal_interval?: number | null;
+  renewal_unit?: string | null;
 }
 
 export interface ChoreRelationships {

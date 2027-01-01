@@ -13,8 +13,9 @@ import { guardForRequest, type LimiterNamespace } from "./limiter.js";
 import type { SkylightProps } from "./props.js";
 
 /**
- * The hosted server registers read and write tools, never uploads photos, and
- * deletes only what is named here. Each entry is a deliberate, individual
+ * The hosted server registers read and write tools, never uploads photos (it is
+ * given no way to read a file, so upload_photo is not registered), and deletes
+ * only what is named here. Each entry is a deliberate, individual
  * exception to "no destructive tools on the hosted server".
  */
 export const HOSTED_EFFECTS: readonly ToolEffect[] = ["read", "write"];
@@ -44,7 +45,6 @@ export async function handleMcpRequest(
     hasPlus: props.hasPlus,
     effects: HOSTED_EFFECTS,
     include: HOSTED_DESTRUCTIVE_ALLOWLIST,
-    photos: false,
     writeGuard: guardForRequest(env.WRITE_LIMITER, props.frameId),
   });
 

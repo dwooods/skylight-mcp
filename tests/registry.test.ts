@@ -10,8 +10,10 @@ function names(server: McpServer): Record<string, { annotations?: Record<string,
 describe("tool registry", () => {
   it("registers every classified tool for a Plus account with default options", () => {
     const server = new McpServer({ name: "t", version: "0" });
-    const registered = registerTools(server, { hasPlus: true });
+    const registered = registerTools(server, { hasPlus: true, readPhoto: async () => ({ name: "x.jpg", data: new Uint8Array() }) });
     expect(registered.sort()).toEqual(Object.keys(TOOL_EFFECTS).sort());
+    // No way to read a file, no upload tool.
+    expect(registerTools(new McpServer({ name: "t", version: "0" }), { hasPlus: true })).not.toContain("upload_photo");
   });
 
   it("attaches annotations derived from the effect", () => {

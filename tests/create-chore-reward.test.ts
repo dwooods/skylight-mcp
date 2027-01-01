@@ -116,11 +116,17 @@ describe("create_chore", () => {
     await call("create_chore", { summary: "Dishes", date: "2026-11-15", assignee: "Jordan", repeat: "weekly", repeatUntil: "2026-11-30" });
     expect(writes(seen)[3].body).toMatchObject({ routine: false, recurrence_set: ["RRULE:FREQ=WEEKLY;INTERVAL=1;WKST=SU;BYDAY=MO"], recurring_until: null });
     expect(writes(seen)[4].body).toMatchObject({ recurrence_set: ["RRULE:FREQ=WEEKLY;INTERVAL=1;UNTIL=20261130T235959Z;WKST=SU;BYDAY=SU"], recurring_until: "2026-11-30T23:59:59.999Z" });
+    // 2027-01-22 is the 4th Friday: the rule is the one Skylight stored for it.
+    await call("create_chore", { summary: "Dishes", date: "2027-01-22", assignee: "Jordan", repeat: "monthly_weekday" });
+    expect(writes(seen)[5].body).toMatchObject({ recurrence_set: ["RRULE:FREQ=MONTHLY;INTERVAL=1;BYSETPOS=4;BYDAY=FR"], recurring_until: null, renewal_interval: null, renewal_unit: null });
+    const after = await call("create_chore", { summary: "Dishes", date: "2026-11-09", assignee: "Jordan", repeatAfterDays: 2 });
+    expect(writes(seen)[6].body).toMatchObject({ recurrence_set: null, recurring_until: null, renewal_interval: 2, renewal_unit: "day" });
+    expect(after.text).toContain("Warning");
   });
 
   it("refuses combinations that were never captured, and writes nothing", async () => {
     const seen = stub();
-    for (const args of [{ assignee: "Jordan", upForGrabs: true }, { upForGrabs: true, repeat: "daily" }, { assignee: "Jordan", repeatUntil: "2026-11-12" }, { assignee: "Jordan", repeat: "daily", repeatUntil: "2026-11-08" }, { assignee: "Jordan", repeat: "yearly" }]) {
+    for (const args of [{ assignee: "Jordan", upForGrabs: true }, { upForGrabs: true, repeat: "daily" }, { assignee: "Jordan", repeatUntil: "2026-11-12" }, { assignee: "Jordan", repeat: "daily", repeatUntil: "2026-11-08" }, { assignee: "Jordan", repeat: "yearly" }, { upForGrabs: true, repeatAfterDays: 2 }, { assignee: "Jordan", repeat: "daily", repeatAfterDays: 2 }, { assignee: "Jordan", repeatUntil: "2026-11-12", repeatAfterDays: 2 }, { assignee: "Jordan", repeatAfterDays: 0 }, { assignee: "Jordan", date: "2027-01-29", repeat: "monthly_weekday" }]) {
       expect((await call("create_chore", { summary: "Dishes", date: "2026-11-09", ...args })).isError).toBe(true);
     }
     expect(writes(seen)).toEqual([]);

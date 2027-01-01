@@ -3,8 +3,8 @@
  * as the other library writes (src/lib-household.ts): one plan behind the preview and the commit, a `version`
  * check, a read-back, and SkylightWriteError with a stable `code`.
  *
- * Requests are the web app's own (captured 2026-12-22). Deleting sends its "This recipe" choice, which leaves
- * planned meals alone; "This recipe and planned meals" is left out until its request is captured.
+ * Requests are the web app's own (captured 2026-12-22 and 2027-01-01). Deleting sends its "This recipe" choice,
+ * which leaves planned meals alone, unless `withMeals` asks for "This recipe and planned meals".
  *
  * Groceries are the one preview that is not a pure read. Skylight itself picks the items out of the recipe's
  * text, so the preview asks it to, and they wait in Skylight as drafts that no list shows until the commit.
@@ -19,12 +19,15 @@ import {
   getRecipe,
   getRecipes,
   mealCategoryName,
+  plannedFrom,
+  plannedText,
   readGroceryDraft,
   startGroceryDraft,
   updateRecipe,
   waitingItems,
   type GroceryDraft,
   type MealRecipeResource,
+  type PlannedMeal,
 } from "./api/endpoints/meals.js";
 import { getListWithItems } from "./api/endpoints/lists.js";
 import { readBackUntil } from "./api/endpoints/source-calendars.js";
@@ -41,6 +44,7 @@ import {
 } from "./lib-household.js";
 import { checkCategory, ids, noUnknown, obj, sameText, text, textFindings, title } from "./lib-meal-writes.js";
 import { afterWrite, asRead, fnv, mapWriteFailure, settleUnknown, writeError } from "./lib-writes.js";
+import { getTodayDate } from "./utils/dates.js";
 
 export interface RecipeDto {
   id: string;
@@ -84,6 +88,16 @@ export interface RecipeUpdatePreview extends HouseholdChangePreview<RecipeDetail
   warnings: string[];
 }
 
+export interface DeleteRecipeInput extends ItemRef {
+  /** Also delete the meals planned from it. Default false: they stay. */
+  withMeals?: boolean;
+}
+
+export interface RecipeDeletePreview extends HouseholdChangePreview<RecipeDetailDto> {
+  /** With `withMeals`, the planned meals found from a month back to half a year ahead. Ones outside that may go too. */
+  meals: PlannedMeal[];
+}
+
 export interface RecipeGroceriesPreview {
   action: "create";
   /** Pass `draftId` and `version` to `addRecipeGroceries`, with the ids of the items to add. */
@@ -113,9 +127,9 @@ export interface RecipesApi {
   previewUpdateRecipe(input: UpdateRecipeInput): Promise<RecipeUpdatePreview>;
   /** Change a recipe. Meals already planned from it show the new name and text too. */
   updateRecipe(input: UpdateRecipeInput): Promise<RecipeDetailDto>;
-  previewDeleteRecipe(input: ItemRef): Promise<HouseholdChangePreview<RecipeDetailDto>>;
-  /** Delete a recipe, as the app's "This recipe" choice does: planned meals are not asked to go with it. */
-  deleteRecipe(input: ItemRef): Promise<{ deleted: true; id: string }>;
+  previewDeleteRecipe(input: DeleteRecipeInput): Promise<RecipeDeletePreview>;
+  /** Delete a recipe. The meals planned from it stay, unless `withMeals` is true. */
+  deleteRecipe(input: DeleteRecipeInput): Promise<{ deleted: true; id: string }>;
   /**
    * Have Skylight pick the grocery items out of a recipe's text, to choose from. Takes a second or more, up to
    * about 20 (`draft_not_ready`). Unlike other previews it leaves something behind in Skylight: a draft no list shows.
@@ -217,16 +231,22 @@ async function planUpdate(input: unknown): Promise<Omit<ChangePlan<MealRecipeRes
   };
 }
 
-async function planDelete(input: unknown): Promise<ChangePlan<MealRecipeResource[], RecipeDetailDto>> {
+type RecipeDeletePlan = Omit<ChangePlan<{ recipes: MealRecipeResource[]; meals: PlannedMeal[] }, RecipeDetailDto>, "preview"> & { preview: RecipeDeletePreview };
+
+async function planDelete(input: unknown, timeZone: string): Promise<RecipeDeletePlan> {
   const raw = obj(input, "meals.deleteRecipe");
-  noUnknown(raw, new Set(["id", "version"]));
+  noUnknown(raw, new Set(["id", "version", "withMeals"]));
+  if (raw.withMeals !== undefined && typeof raw.withMeals !== "boolean") throw writeError("bad_input", "withMeals must be true or false.");
+  const withMeals = raw.withMeals === true;
   const { dto } = await find(raw);
+  const planned = async () => (withMeals ? plannedFrom(dto.id, getTodayDate(timeZone)) : []);
+  const meals = await planned();
   return {
-    preview: { action: "delete", item: dto, effect: `Permanently deletes the recipe "${dto.title ?? ""}". Meals planned from it are not deleted with it.`, changes: true },
+    preview: { action: "delete", item: dto, effect: `Permanently deletes the recipe "${dto.title ?? ""}". ${withMeals ? plannedText(meals) : "Meals planned from it are not deleted with it."}`, changes: true, meals },
     id: dto.id,
-    read: () => getRecipes(),
-    write: () => deleteRecipe(dto.id),
-    done: (list) => !list.some((r) => String(r.id) === dto.id),
+    read: async () => ({ recipes: await getRecipes(), meals: await planned() }),
+    write: () => deleteRecipe(dto.id, withMeals),
+    done: (r) => !r.recipes.some((x) => String(x.id) === dto.id) && r.meals.length === 0,
     where: RECIPES,
   };
 }
@@ -305,7 +325,7 @@ async function commitGroceries(input: unknown): Promise<ListItemDto[]> {
 
 type Run = <T>(fn: () => Promise<T>) => Promise<T>;
 
-export function recipesApi(run: Run, runRead: Run, runCommit: Run): RecipesApi {
+export function recipesApi(timeZone: string, run: Run, runRead: Run, runCommit: Run): RecipesApi {
   return {
     recipes: () => run(async () => (await getRecipes()).map(toRecipe)),
     recipe: (id) =>
@@ -328,10 +348,10 @@ export function recipesApi(run: Run, runRead: Run, runCommit: Run): RecipesApi {
         if (!record) throw writeError("not_found", `It is not there any more. Read ${RECIPES} again.`);
         return toDetail(record, plan.categories);
       }),
-    previewDeleteRecipe: (input) => runRead(async () => (await planDelete(input)).preview),
+    previewDeleteRecipe: (input) => runRead(async () => (await planDelete(input, timeZone)).preview),
     deleteRecipe: (input) =>
       runCommit(async () => {
-        const plan = await asRead(() => planDelete(input));
+        const plan = await asRead(() => planDelete(input, timeZone));
         await commitChange(plan);
         return { deleted: true as const, id: plan.id };
       }),

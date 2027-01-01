@@ -49,6 +49,7 @@ import {
   type UpdateMealPreview,
 } from "./lib-meal-writes.js";
 import { choreNames, householdApi, toChore, toList, toListItem, type ChoreDto, type HouseholdApi, type ListDto, type ListItemDto } from "./lib-household.js";
+import { photosApi, type PhotosApi } from "./lib-photos.js";
 import { recipesApi, type RecipesApi } from "./lib-recipes.js";
 import { addDays, dateInZone, toLocalParts, zonedToEpoch } from "./utils/schedule.js";
 import { redactFeedUrl } from "./utils/redact.js";
@@ -92,8 +93,10 @@ import {
 } from "./lib-feeds.js";
 
 export type { AddFeedOptions, AddFeedPreview, AddFeedResult, FeedDto, RemoveFeedPreview, SetFeedPeoplePreview } from "./lib-feeds.js";
+export type { AlbumDto, PhotoDto, SetCaptionInput, UpdateAlbumInput, UploadPhotoInput } from "./lib-photos.js";
+export type { PlannedMeal } from "./api/endpoints/meals.js";
 export type { FeedAddressReason } from "./api/endpoints/source-calendars.js";
-export type { CreateRecipeInput, RecipeCreatePreview, RecipeDetailDto, RecipeDto, RecipeGroceriesInput, RecipeGroceriesPreview, RecipeUpdatePreview, UpdateRecipeInput } from "./lib-recipes.js";
+export type { CreateRecipeInput, RecipeCreatePreview, RecipeDeletePreview, DeleteRecipeInput, RecipeDetailDto, RecipeDto, RecipeGroceriesInput, RecipeGroceriesPreview, RecipeUpdatePreview, UpdateRecipeInput } from "./lib-recipes.js";
 export type {
   CreateEventInput,
   CreatePreview,
@@ -345,6 +348,8 @@ export interface Skylight {
   chores: { list(options: { date: string; profile?: string } | { from: string; to: string; profile?: string }): Promise<ChoreDto[]> } & HouseholdApi["chores"];
   rewards: HouseholdApi["rewards"];
   taskBox: HouseholdApi["taskBox"];
+  /** Skylight Plus. Photos go in as bytes; no link to a picture comes out. */
+  photos: PhotosApi;
   messages: HouseholdApi["messages"];
   meals: {
     sittings(range: { from: string; to: string }): Promise<MealSittingDto[]>;
@@ -666,6 +671,7 @@ export function createSkylight(options: CreateSkylightOptions): Skylight {
     },
     rewards: household.rewards,
     taskBox: household.taskBox,
+    photos: photosApi(run, runRead, runCommit),
     messages: household.messages,
     chores: {
       ...household.chores,
@@ -729,7 +735,7 @@ export function createSkylight(options: CreateSkylightOptions): Skylight {
           return { action: "delete" as const, meal: await withMealNames(plan.found.sitting), scope: plan.scope, effect: plan.effect };
         }),
       delete: (input) => runCommit(() => commitDeleteMeal(input)),
-      ...recipesApi(run, runRead, runCommit),
+      ...recipesApi(config.timezone, run, runRead, runCommit),
       categories: () =>
         run(async () => (await getMealCategories()).map((c) => ({ id: String(c.id), name: mealCategoryName(c) }))),
     },

@@ -109,7 +109,7 @@ describe("complete_chore", () => {
     expect(Object.keys(put.body as object).sort()).toEqual(["completed_on", "status"]);
   });
 
-  it("refuses an unknown id, an Up for Grabs chore and a skipped day, even with confirm, and sends nothing when it is already so", async () => {
+  it("refuses an unknown id, an Up for Grabs chore with nobody named and a skipped day, even with confirm, and sends nothing when it is already so", async () => {
     const seen = stub();
     for (const choreId of ["404", "300", "400"]) expect((await call("complete_chore", { choreId, confirm: true })).isError).toBe(true);
     expect((await call("complete_chore", { choreId: "200", complete: false, confirm: true })).text).toContain("already");

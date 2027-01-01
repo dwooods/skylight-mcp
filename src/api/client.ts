@@ -17,9 +17,12 @@ import {
  */
 export type SubscriptionStatus = "plus" | "free" | "trial" | null;
 
+/** A list is sent as the same name repeated. */
+export type QueryParams = Record<string, string | boolean | number | readonly string[] | undefined>;
+
 export interface RequestOptions {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-  params?: Record<string, string | boolean | number | undefined>;
+  params?: QueryParams;
   body?: unknown;
   /** Override Skylight-Api-Version for this request (some resources need a newer one). */
   apiVersion?: string;
@@ -215,7 +218,7 @@ export class SkylightClient {
   /**
    * Build URL with query parameters
    */
-  private buildUrl(endpoint: string, params?: Record<string, string | boolean | number | undefined>): string {
+  private buildUrl(endpoint: string, params?: QueryParams): string {
     const url = new URL(endpoint, SKYLIGHT_BASE_URL);
 
     // Pin the host: an absolute or protocol-relative endpoint must never
@@ -226,9 +229,8 @@ export class SkylightClient {
 
     if (params) {
       for (const [key, value] of Object.entries(params)) {
-        if (value !== undefined) {
-          url.searchParams.set(key, String(value));
-        }
+        if (typeof value === "object") for (const one of value) url.searchParams.append(key, one);
+        else if (value !== undefined) url.searchParams.set(key, String(value));
       }
     }
 
@@ -336,7 +338,7 @@ export class SkylightClient {
   /**
    * GET request helper
    */
-  async get<T>(endpoint: string, params?: Record<string, string | boolean | number | undefined>): Promise<T> {
+  async get<T>(endpoint: string, params?: QueryParams): Promise<T> {
     return this.request<T>(endpoint, { method: "GET", params });
   }
 

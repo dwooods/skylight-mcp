@@ -56,7 +56,8 @@ beforeEach(() => {
     if (path === "/auto_creation_intents/77/created_list_items") return json({ data: [item("1", "milk", true), item("2", "bread", true), item("3", "bagels", false)] });
     if (path.endsWith("/bulk_approve")) return json({ data: [] });
     if (path === "/lists/5") return json({ data: { id: "5", type: "list", attributes: { label: "Groceries", kind: "shopping" } }, included: [item("8", "Milk"), item("9", "Bread", undefined, "completed")] });
-    if (method === "DELETE") return json({ meta: { deleted_sitting_ids: [] } });
+    if (method === "DELETE") return json({ meta: { deleted_sitting_ids: url.searchParams.get("apply_to_sittings") === "true" ? [41, 42] : [] } });
+    if (path === "/meals/sittings") return json({ data: [["41", "8", "2037-03-02"], ["42", "8", "2037-03-09"], ["43", "9", "2037-03-03"]].map(([id, r, d]) => ({ id, type: "meal_sitting", attributes: { instances: [d] }, relationships: { meal_recipe: { data: { id: r, type: "meal_recipe" } } } })) });
     if (body) return json({ data: stored(path.split("/")[3] ?? "900", body) });
     return json({ data: stored("8", { summary: "Soup", description: text, meal_category_id: "12" }) });
   }));
@@ -101,6 +102,20 @@ describe("recipe tools", () => {
     expect(writes).toEqual([]);
     await call("delete_recipe", { recipeId: "8", confirm: true });
     expect(writes).toEqual([{ method: "DELETE", path: "/meals/recipes/8?apply_to_sittings=", body: undefined }]);
+  });
+
+  it("delete_recipe_with_meals names the days first, then sends the app's other choice", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2037-03-01T12:00:00Z") });
+    try {
+      const p = await call("delete_recipe_with_meals", { recipeId: "8" });
+      expect(p.text).toContain("2037-03-02, 2037-03-09");
+      expect(p.text).not.toContain("2037-03-03");
+      expect(writes).toEqual([]);
+      expect((await call("delete_recipe_with_meals", { recipeId: "8", confirm: true })).text).toContain("2 planned meals");
+      expect(writes).toEqual([{ method: "DELETE", path: "/meals/recipes/8?apply_to_sittings=true", body: undefined }]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   const START = { method: "POST", path: "/meals/recipes/8/add_to_grocery_list", body: { draft: true } };
