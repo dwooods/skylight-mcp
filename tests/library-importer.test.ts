@@ -804,7 +804,7 @@ describe("library writes stage 2: series create, update, delete (2026-11-16)", (
     const evening = ev("6104-2119392000", { summary: "Swim", recurring: true, recurring_config: true, starts_at: "2037-02-03T16:00:00.000-08:00", ends_at: "2037-02-03T17:00:00.000-08:00", rrule: ["RRULE:FREQ=WEEKLY;WKST=SU;UNTIL=20370304T235959Z;INTERVAL=1;BYDAY=TU"] });
     const allDay = ev("6103-2119392000", { summary: "Bins", all_day: true, starts_at: "2037-03-03", ends_at: "2037-03-04", recurring: true, recurring_config: true, rrule: ["RRULE:FREQ=WEEKLY;INTERVAL=1;UNTIL=20370331T235959Z;WKST=SU;BYDAY=TU"] });
     const { out } = runImporter(
-      `${make}\nreturn (await sky.calendar.events({ from: "2037-03-03", to: "2037-03-03" })).map((e) => [e.id, e.repeat]);`,
+      `${make}\nreturn (await sky.calendar.events({ from: "2037-02-03", to: "2037-03-03" })).map((e) => [e.id, e.repeat]);`,
       fx({ data: [oneOff, detached, google, holiday, allDay, evening] })
     );
     expect(out).toEqual([

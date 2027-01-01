@@ -1,6 +1,6 @@
 import { getClient } from "../client.js";
 import { isoWithOffset } from "./messages.js";
-import { zonedToEpoch } from "../../utils/schedule.js";
+import { addDays, eventToInterval, zonedToEpoch } from "../../utils/schedule.js";
 import type {
   CalendarEventsResponse,
   CalendarEventResource,
@@ -18,39 +18,41 @@ export interface GetCalendarEventsOptions {
   include?: string;
 }
 
-/**
- * Add days to a date string in YYYY-MM-DD format
- */
-function addDays(dateStr: string, days: number): string {
-  const date = new Date(dateStr + "T00:00:00");
-  date.setDate(date.getDate() + days);
-  return date.toISOString().split("T")[0];
+/** Over before `from` begins in this zone. An event whose times cannot be read is never called over. */
+function endedBefore(event: CalendarEventResource, from: number, timeZone: string): boolean {
+  const i = eventToInterval({ id: String(event.id), attributes: event.attributes as Record<string, unknown> }, timeZone);
+  // The start check keeps a zero-length event at the very start of the range.
+  return i !== null && i.start < from && i.end <= from;
 }
 
 /**
- * Get calendar events for a date range
- * Note: The API treats date_max as exclusive, so we add 1 day to include events on the end date
+ * Calendar events that touch the days dateMin to dateMax, both included.
+ *
+ * Skylight's own window is narrower at both ends, so this asks for one day more on each side:
+ * - date_max is exclusive.
+ * - A repeating all-day event is left out when date_min is its own (last) day: a search for only
+ *   New Year's Day missed the holiday (seen live 2027-01-01). Whatever was over before dateMin is
+ *   dropped again here.
  */
 export async function getCalendarEvents(
   options: GetCalendarEventsOptions
 ): Promise<CalendarEventResource[]> {
   const client = getClient();
-
-  // API treats date_max as exclusive, so add 1 day to include events on the end date
-  const adjustedDateMax = addDays(options.dateMax, 1);
+  const timeZone = options.timezone ?? client.timezone;
 
   const response = await client.get<CalendarEventsResponse>(
     "/api/frames/{frameId}/calendar_events",
     {
-      date_min: options.dateMin,
-      date_max: adjustedDateMax,
-      timezone: options.timezone ?? client.timezone,
+      date_min: addDays(options.dateMin, -1),
+      date_max: addDays(options.dateMax, 1),
+      timezone: timeZone,
       // Without this the list names at most one profile per event (captured from the web app,
       // which always sends it), so a two-person event would read back as one person.
       include: options.include ?? "categories",
     }
   );
-  return response.data;
+  const from = zonedToEpoch(options.dateMin, "00:00", timeZone);
+  return response.data.filter((e) => !endedBefore(e, from, timeZone));
 }
 
 /**
