@@ -69,8 +69,6 @@ function apply(method: string, path: string, query: URLSearchParams, body: any):
     const series = path.split("/")[2]!;
     const c = db.chores.find((x) => x.id.split("-")[0] === series && (body.instance_date === undefined ? !x.attributes.recurring : x.attributes.start === body.instance_date))!;
     c.attributes.status = body.status;
-    // As captured: whoever did an Up for Grabs chore gets it, and undoing puts it back.
-    if (c.attributes.up_for_grabs) c.relationships = body.category_id ? cat(body.category_id) : { category: { data: null } };
     // As captured: completing a renewing chore gives it a dated id and a next day; undoing takes that day away.
     if (c.attributes.renewal_unit) {
       if (body.instance_date === undefined) throw new Error("the app names the day of a renewing chore");
@@ -81,7 +79,8 @@ function apply(method: string, path: string, query: URLSearchParams, body: any):
         db.chores.push({ ...c, id: `${series}-${start}`, attributes: { ...c.attributes, start, status: "pending" } });
       }
     }
-    return { data: c };
+    // As seen live: the answer names who did an Up for Grabs chore, and the list never does.
+    return { data: body.category_id ? { ...c, relationships: cat(body.category_id) } : c };
   }
   if (method === "PUT" && path.startsWith("/chores/")) {
     const target = db.chores.find((x) => x.id === path.split("/")[2])!;
@@ -578,7 +577,7 @@ describe("chores.setDone", () => {
     expect(writes()).toEqual([]);
   });
 
-  it("an Up for Grabs chore needs who did it, goes to them, and goes back when undone", async () => {
+  it("an Up for Grabs chore needs who did it, is confirmed though the list names nobody, and goes back when undone", async () => {
     db.chores = [chore("7", { up_for_grabs: true }, null), chore("9")];
     const open = await ref("7");
     for (const bad of [{ ...open, done: true }, { ...open, done: false, doneBy: "12" }, { ...(await ref("9")), done: true, doneBy: "12" }]) expect((await fail(() => sky.chores.setDone(bad))).code).toBe("bad_input");
@@ -588,18 +587,20 @@ describe("chores.setDone", () => {
     const done = await sky.chores.setDone({ ...open, done: true, doneBy: "12" });
     expect(writes()[0]).toMatchObject({ method: "PUT", path: "/chores/7/completions" });
     expect(writes()[0]!.body).toEqual({ status: "complete", category_id: "12", completed_on: day });
-    expect(done).toMatchObject({ done: true, profile: "Sam", upForGrabs: true });
+    expect(done).toMatchObject({ done: true, profile: null, upForGrabs: true });
     expect(await sky.chores.setDone({ ...open, version: done.version, done: false })).toMatchObject({ done: false, profile: null, upForGrabs: true });
     expect(writes()[1]!.body).toEqual({ status: "pending" });
   });
 
-  it("an Up for Grabs chore done but shown as someone else's is not_confirmed", async () => {
+  it.each(["the list", "the answer"])("an Up for Grabs chore done but credited to someone else in %s is not_confirmed", async (where) => {
     db.chores = [chore("7", { up_for_grabs: true }, null)];
     const r = await ref("7");
     const real = globalThis.fetch;
     vi.stubGlobal("fetch", async (u: string, init?: RequestInit) => {
       const answer = await real(u, init);
-      if (init?.method === "PUT") db.chores[0]!.relationships = cat("11");
+      if (init?.method !== "PUT") return answer;
+      if (where === "the answer") return new Response(JSON.stringify({ data: { ...db.chores[0], relationships: cat("11") } }));
+      db.chores[0]!.relationships = cat("11");
       return answer;
     });
     expect((await fail(() => sky.chores.setDone({ ...r, done: true, doneBy: "12" }))).code).toBe("not_confirmed");

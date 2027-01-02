@@ -77,7 +77,7 @@ await step("Up for Grabs", async () => {
     }
     throw error;
   });
-  check(done.done && done.profile === profile.label, "chores.setDone with doneBy marked it done for that person");
+  check(done.done && done.upForGrabs, "chores.setDone with doneBy marked it done (Skylight's list does not show who did it)");
   const undone = await sky.chores.setDone({ id: done.id, date: fourth, version: done.version, done: false });
   check(!undone.done && undone.upForGrabs, "undoing it put the chore back up for grabs");
   check((await sky.chores.delete({ id: undone.id, date: fourth, version: undone.version })).deleted, "it was deleted");
