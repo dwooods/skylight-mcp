@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.39.0] - 2027-01-01
 
-Built from a web app capture of 2027-01-01. Run live the same day: undoing a skip, both new repeats, deleting a recipe with its planned meals, uploading and deleting a photo, captions and albums. Two things only the live runs showed: Skylight's photo feed leaves captions out, so they are read photo by photo; and its chore list does not say who did an Up for Grabs chore, so that is checked against Skylight's answer instead. Completing one was seen live; undoing it was not. These ran through the library, not the MCP tools.
+Built from a web app capture of 2027-01-01. Run live the same day: undoing a skip, both new repeats, deleting a recipe with its planned meals, uploading and deleting a photo, captions and albums. Two things only the live runs showed: Skylight's photo feed leaves captions out, so they are read photo by photo; and its chore list does not say who did an Up for Grabs chore, so that is checked against Skylight's answer instead. Completing one and undoing it both passed live. These ran through the library; of the MCP tools, only `delete_recipe_with_meals` was run live.
 
 ### Added
 - **Photos.** `get_photos`, `update_photo_caption`, `create_album` and `update_album`, also on the hosted server. `upload_photo` (a JPEG from this computer), `delete_photos` and `delete_album` on the local server only. Library: `photos.*`, each write a preview/commit pair, with the new error code `upload_failed`. No link to a picture is ever returned.
