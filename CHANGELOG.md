@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Refreshed the lockfile, which clears six dependency alerts (`cross-spawn`, `hono`, `vite`, `js-yaml`). None was reachable through this project, and new installs from npm already got the fixed versions.
+
 ## [1.39.0] - 2027-01-01
 
 Built from a web app capture of 2027-01-01. Run live the same day: undoing a skip, both new repeats, deleting a recipe with its planned meals, uploading and deleting a photo, captions and albums. Two things only the live runs showed: Skylight's photo feed leaves captions out, so they are read photo by photo; and its chore list does not say who did an Up for Grabs chore, so that is checked against Skylight's answer instead. Completing one was seen live; undoing it was not. These ran through the library, not the MCP tools.
@@ -26,9 +29,6 @@ Built from a web app capture of 2027-01-01. Run live the same day: undoing a ski
 - `get_albums` called every album "Untitled Album". It now shows the real titles and sizes, and leaves out the thumbnail links.
 - A chore that comes back after it is done was treated as a repeating one once it had been done, so completing it again and deleting it sent requests the app does not send. It is now recognised.
 - The hosted sign-in page said the server cannot delete anything. It now lists what it can delete.
-
-### Security
-- Refreshed the lockfile, which clears six dependency alerts (`cross-spawn`, `hono`, `vite`, `js-yaml`). None was reachable through this project, and new installs from npm already got the fixed versions.
 
 ## [1.38.1] - 2027-01-01
 
