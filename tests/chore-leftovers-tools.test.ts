@@ -25,13 +25,15 @@ async function call(name: string, args: Record<string, unknown>): Promise<{ text
   return { text: json.result.content.map((c) => c.text).join("\n"), isError: !!json.result.isError };
 }
 
+let credited: string;
 let writes: Array<{ method: string; path: string; body: unknown }>;
 beforeEach(() => {
   writes = [];
+  credited = "1";
   const c = (id: string, over: Record<string, unknown>, who: string | null = "1") => ({ id, type: "chore", attributes: { summary: "Filter", status: "pending", start: day, recurring: false, routine: false, ...over }, relationships: { category: { data: who && { id: who, type: "category" } } } });
   const chores = [
     c("300", { up_for_grabs: true }, null),
-    c("301", { up_for_grabs: true, status: "complete" }),
+    c("301", { up_for_grabs: true, status: "complete" }, null),
     c("302", { up_for_grabs: true, recurring: true }, null),
     c("400", { recurring: true, status: "skipped" }),
     c("401", { recurring: true }),
@@ -46,7 +48,7 @@ beforeEach(() => {
     if (method !== "GET") writes.push({ method, path: path + url.search, body });
     if (path === "/categories") return new Response(JSON.stringify({ data: [{ id: "1", type: "category", attributes: { label: "Jordan", linked_to_profile: true } }] }));
     if (path === "/chores") return new Response(JSON.stringify({ data: chores }));
-    return new Response(JSON.stringify({ data: { attributes: { status: body?.status } } }));
+    return new Response(JSON.stringify({ data: { attributes: { status: body?.status }, ...(body?.category_id ? { relationships: { category: { data: { id: credited } } } } : {}) } }));
   }));
 });
 afterEach(() => {
@@ -61,8 +63,19 @@ describe("Up for Grabs", () => {
     expect((await call("complete_chore", at("300", { confirm: true, doneBy: "Nobody" }))).isError).toBe(true);
     expect((await call("complete_chore", at("300", { doneBy: "Jordan" }))).text).toContain("done by Jordan");
     expect(writes).toEqual([]);
-    await call("complete_chore", at("300", { doneBy: "Jordan", confirm: true }));
+    expect((await call("complete_chore", at("300", { doneBy: "Jordan", confirm: true }))).text).toContain("Sent as done by Jordan");
     expect(writes).toEqual([{ method: "PUT", path: "/chores/300/completions", body: { status: "complete", category_id: "1", completed_on: day } }]);
+  });
+
+  it("get_chores does not call a done one unclaimed", async () => {
+    const { text } = await call("get_chores", { date: day, dateEnd: day, status: "all" });
+    expect(text).toContain("done, but Skylight does not show by whom");
+    expect(text.match(/nobody \(up for grabs\)/g)).toHaveLength(2);
+  });
+
+  it("warns when Skylight credits someone else", async () => {
+    credited = "2";
+    expect((await call("complete_chore", at("300", { doneBy: "Jordan", confirm: true }))).text).toContain("someone other than Jordan");
   });
 
   it("undoing sends no person; doneBy elsewhere and a repeating one are refused", async () => {

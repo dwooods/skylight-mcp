@@ -195,7 +195,10 @@ export interface ChoreRef {
 
 export interface SetChoreDoneInput extends ChoreRef {
   done: boolean;
-  /** Who did it, an id from `profiles.list()`. Required to mark an Up for Grabs chore done, and refused otherwise. */
+  /**
+   * Who did it, an id from `profiles.list()`. Required to mark an Up for Grabs chore done, and refused otherwise.
+   * Skylight's list does not show it afterwards (`profile` stays null), so keep it yourself if you need it.
+   */
   doneBy?: string;
 }
 
@@ -747,17 +750,23 @@ async function planSetDone(input: unknown, timeZone: string): Promise<ChoreChang
   const effect = !changes
     ? `${what} is already ${done ? "done" : "not done"}. Nothing would change.`
     : done
-      ? `Marks ${what} done${who ? ` by ${who.names[0]}, who gets the chore` : ""}. It awards its stars, counts toward a routine's streak, and shows on the family's displays.${renewal}`
+      ? `Marks ${what} done${who ? ` by ${who.names[0]}, who gets its stars` : ""}. It awards any stars it has, counts toward a routine's streak, and shows on the family's displays.${renewal}`
       : `Marks ${what} not done. It takes back that day's stars and streak credit; a longest-streak record is not lowered.${dto.upForGrabs ? " It goes back up for grabs." : ""}${renewal}`;
   const stored = (r: ChoreRead) => sameChore(chore, r);
+  // Seen live: the list shows a done Up for Grabs chore with no person, so who did it is checked against
+  // Skylight's answer to the write. Anyone else named, there or in the list, is not confirmed.
+  let credited: string | null = null;
+  const theirs = (profile: string | null) => doer === undefined || !profile || profile === doer;
   return {
     preview: { action: "update", item: dto, effect, changes },
     id,
     read,
-    write: () => setChoreStatus(chore, done ? "complete" : "pending", getTodayDate(timeZone), doer),
+    write: async () => {
+      credited = (await setChoreStatus(chore, done ? "complete" : "pending", getTodayDate(timeZone), doer)).creditedTo;
+    },
     done: (r) => {
       const c = stored(r);
-      return c !== undefined && isChoreDone(c.attributes.status) === done && (doer === undefined || choreProfile(c) === doer);
+      return c !== undefined && isChoreDone(c.attributes.status) === done && theirs(choreProfile(c)) && theirs(credited);
     },
     stored,
     where: CHORES,

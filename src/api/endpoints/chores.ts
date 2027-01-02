@@ -222,6 +222,8 @@ export interface CompletionResult {
   pointsLifetime: number | null;
   currentStreak: number | null;
   longestStreak: number | null;
+  /** Profile id Skylight's answer credits, if it names one. The chore list shows no person on a done Up for Grabs chore. */
+  creditedTo: string | null;
 }
 
 /**
@@ -241,12 +243,13 @@ export async function setChoreStatus(chore: ChoreInstance, status: "complete" | 
   if (status !== "pending") body.completed_on = chore.date > today ? chore.date : today;
 
   const res = await client.request<{
-    data?: { attributes?: { summary?: string; status?: string } };
+    data?: { attributes?: { summary?: string; status?: string }; relationships?: { category?: { data?: { id?: string | number } | null } } };
     meta?: { reward_points?: { current_point_balance?: number; lifetime_points_earned?: number } };
     included?: Array<{ type?: string; attributes?: { current_streak?: number; longest_streak?: number } }>;
   }>(`/api/frames/{frameId}/chores/${chore.seriesId}/completions`, { method: "PUT", body });
 
   const tracker = res.included?.find((i) => i.type === "habit_tracker");
+  const credited = res.data?.relationships?.category?.data?.id;
   return {
     summary: res.data?.attributes?.summary ?? null,
     status: res.data?.attributes?.status ?? null,
@@ -254,6 +257,7 @@ export async function setChoreStatus(chore: ChoreInstance, status: "complete" | 
     pointsLifetime: res.meta?.reward_points?.lifetime_points_earned ?? null,
     currentStreak: tracker?.attributes?.current_streak ?? null,
     longestStreak: tracker?.attributes?.longest_streak ?? null,
+    creditedTo: credited === undefined ? null : String(credited),
   };
 }
 

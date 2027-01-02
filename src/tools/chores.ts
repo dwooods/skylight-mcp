@@ -123,7 +123,7 @@ Returns chores with their assignees, due dates, and completion status.`,
             if (assigneeName) {
               parts.push(`  Assigned to: ${assigneeName}`);
             } else if (attrs.up_for_grabs) {
-              parts.push(`  Assigned to: nobody (up for grabs)`);
+              parts.push(isChoreDone(attrs.status) ? "  Up for grabs: done, but Skylight does not show by whom" : "  Assigned to: nobody (up for grabs)");
             }
 
             if (attrs.routine) {
@@ -407,7 +407,7 @@ This is visible to the family and has real effects: completing a chore with a re
 
 Without confirm: true this only previews what would happen and changes nothing. Show the preview to the user and get an explicit yes before calling again with confirm: true.
 
-An Up for Grabs chore needs doneBy: who did it. It then shows as theirs and they get its stars; undoing puts it back up for grabs. Ask the user who did it, never guess. A chore that comes back some days after it is done gets its next day when it is completed, and undoing removes that day again. A skipped day has to be un-skipped first (skip_chore with undo: true).`,
+An Up for Grabs chore needs doneBy: who did it. They get its stars, but Skylight's chore list does not show afterwards who did it. Undoing puts it back up for grabs. Ask the user who did it, never guess. A chore that comes back some days after it is done gets its next day when it is completed, and undoing removes that day again. A skipped day has to be un-skipped first (skip_chore with undo: true).`,
     {
       choreId: z.string().describe("ID of the chore, from get_chores"),
       choreDate: CHORE_DATE,
@@ -431,12 +431,14 @@ An Up for Grabs chore needs doneBy: who did it. It then shows as theirs and they
           const warnings = complete
             ? "This shows on the family's Skylight display, awards any stars attached to the chore, and extends a routine's streak."
             : "This shows on the family's Skylight display and removes the stars and streak credit for that day. A routine's longest-streak record is not reduced.";
-          const more = who ? ` ${who.label} gets the chore and its stars.` : loaded.upForGrabs ? " It goes back up for grabs." : chore.renews ? (complete ? ` It is due again ${renewText(chore.renews)}.` : " The next day it set up goes away.") : "";
+          const more = who ? ` ${who.label} gets any stars it has.` : loaded.upForGrabs ? " It goes back up for grabs." : chore.renews ? (complete ? ` It is due again ${renewText(chore.renews)}.` : " The next day it set up goes away.") : "";
           return reply(`Preview only, nothing changed. Would mark ${what} ${complete ? "complete" : "not complete"}${who ? `, done by ${who.label}` : ""}.\n${warnings}${more}\nCall again with confirm: true after the user says yes.`);
         }
 
         const result = await setChoreStatus(chore, complete ? "complete" : "pending", today, who?.id);
         const lines = [`${complete ? "Marked complete" : "Marked not complete"}: ${what}. Status now: ${result.status ?? "unknown"}.`];
+        if (who && result.creditedTo !== null && result.creditedTo !== who.id) lines.push(`Warning: Skylight's answer credits someone other than ${who.label}. Check it in the Skylight app.`);
+        else if (who) lines.push(`Sent as done by ${who.label}. The chore list will not show who did it.`);
         if (result.pointsBalance !== null) lines.push(`Points balance: ${result.pointsBalance}`);
         if (result.currentStreak !== null) lines.push(`Streak: ${result.currentStreak} (longest ${result.longestStreak ?? "unknown"})`);
         return reply(lines.join("\n"));

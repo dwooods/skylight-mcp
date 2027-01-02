@@ -9,11 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.39.0] - 2027-01-01
 
-Built from a web app capture of 2027-01-01. Run live the same day: undoing a skip, both new repeats, deleting a recipe with its planned meals, and the photo upload itself. Skylight's photo feed turned out to leave captions out, so they are read photo by photo; captions, albums and completing an Up for Grabs chore are not confirmed live yet.
+Built from a web app capture of 2027-01-01. Run live the same day: undoing a skip, both new repeats, deleting a recipe with its planned meals, uploading and deleting a photo, captions and albums. Two things only the live runs showed: Skylight's photo feed leaves captions out, so they are read photo by photo; and its chore list does not say who did an Up for Grabs chore, so that is checked against Skylight's answer instead. Completing one was seen live; undoing it was not. These ran through the library, not the MCP tools.
 
 ### Added
 - **Photos.** `get_photos`, `update_photo_caption`, `create_album` and `update_album`, also on the hosted server. `upload_photo` (a JPEG from this computer), `delete_photos` and `delete_album` on the local server only. Library: `photos.*`, each write a preview/commit pair, with the new error code `upload_failed`. No link to a picture is ever returned.
-- **Up for Grabs chores can be completed.** `complete_chore` takes `doneBy`, who did it; library `setDone` the same, as a profile id. Undoing puts the chore back up for grabs.
+- **Up for Grabs chores can be completed.** `complete_chore` takes `doneBy`, who did it; library `setDone` the same, as a profile id. Skylight's chore list does not show afterwards who did it (`profile` stays null). Undoing puts the chore back up for grabs.
 - **A skip can be undone.** `skip_chore` with `undo: true`; library `chores.unskip`.
 - **Two more chore repeats.** The same weekday every month, such as the 4th Friday (`repeat: "monthly_weekday"`; library `on: "weekday"`), and due again N days after it is done (`repeatAfterDays`; library `repeat: { afterDays }`).
 - **Delete a recipe together with the meals planned from it.** `delete_recipe_with_meals` on the local server; library `deleteRecipe` with `withMeals: true`. The preview names the days.
