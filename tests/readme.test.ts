@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { TOOL_EFFECTS } from "../src/tools/registry.js";
 
@@ -35,5 +35,23 @@ describe("README support matrix", () => {
       .filter(([name, effect]) => documented.get(name) !== effect)
       .map(([name, effect]) => `${name}: registry says ${effect}, README says ${documented.get(name)}`);
     expect(wrong).toEqual([]);
+  });
+});
+
+describe("README Skylight API calls", () => {
+  it("names every part of every path the endpoint modules call", () => {
+    const table = readme.slice(readme.indexOf("## Skylight API calls used"), readme.indexOf("## Example Queries"));
+    const named = new Set(table.match(/[a-z_]+/g));
+    const dir = new URL("../src/api/endpoints/", import.meta.url);
+    const parts = new Set<string>();
+    for (const file of readdirSync(dir)) {
+      const code = readFileSync(new URL(file, dir), "utf8").replace(/^import .*$/gm, "");
+      // Path literals: "/api/..." or a template that adds to one, such as `${ALBUMS}/add_to`.
+      for (const [, path] of code.matchAll(/["`]((?:\/api\/|\$\{\w+(?:\([^)]*\))?\}\/)[^"`\s]*)/g)) {
+        for (const part of path!.replace(/\$?\{[^}]*\}/g, "").split("/")) if (/^[a-z_]+$/.test(part) && part !== "api") parts.add(part);
+      }
+    }
+    expect(parts.size).toBeGreaterThan(30);
+    expect([...parts].filter((p) => !named.has(p)), "add these calls to the README's Skylight API calls table").toEqual([]);
   });
 });
