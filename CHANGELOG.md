@@ -27,6 +27,9 @@ Built from a web app capture of 2027-01-01. Run live the same day: undoing a ski
 - A chore that comes back after it is done was treated as a repeating one once it had been done, so completing it again and deleting it sent requests the app does not send. It is now recognised.
 - The hosted sign-in page said the server cannot delete anything. It now lists what it can delete.
 
+### Security
+- Refreshed the lockfile, which clears six dependency alerts (`cross-spawn`, `hono`, `vite`, `js-yaml`). None was reachable through this project, and new installs from npm already got the fixed versions.
+
 ## [1.38.1] - 2027-01-01
 
 Mocked tests only: this version has not been run against a real frame. What Skylight does, and the same way around it, was seen live in another app on 2027-01-01.
